@@ -1,0 +1,10 @@
+pandas
+scikit-learn
+xgboost
+fastapi
+uvicorn
+streamlit
+chromadb
+sentence-transformers
+python-dotenv
+google-generativeai
