@@ -1,0 +1,15 @@
+# Ignore environment & secrets
+.env
+Backend/.env
+*.env
+
+# Ignore node modules
+node_modules/
+Frontend/node_modules/
+
+# Ignore Python caches & virtualenvs
+__pycache__/
+*.py[cod]
+venv/
+.venv/
+env/

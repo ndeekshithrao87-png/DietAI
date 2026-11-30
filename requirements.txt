@@ -1,10 +1,7 @@
-pandas
-scikit-learn
-xgboost
 fastapi
 uvicorn
-streamlit
-chromadb
-sentence-transformers
+pandas
+scikit-learn
 python-dotenv
 google-generativeai
+pillow
