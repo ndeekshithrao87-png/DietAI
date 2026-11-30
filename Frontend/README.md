@@ -1,16 +1,15 @@
-# React + Vite
+# 🥗 DietAI - Frontend
 
-This template provides a minimal setup to get React working in Vite with HMR and some Oxlint rules.
+React + Vite single-page application for **DietAI**.
 
-Currently, two official plugins are available:
+## Features
+- **Food Lookup**: Instant exact IFCT nutritional calculation & ML estimation fallback.
+- **Vision AI Scanner**: Real image upload and drag-and-drop powered by Gemini Vision.
+- **Describe Your Meal (AI)**: Natural language decomposition of complex Indian meals into individual dishes with portions.
+- **Daily Meal Log**: Live aggregated totals for Calories, Protein, Carbohydrates, and Fats with portion tracking.
+- **Modern Dark UI**: Clean CSS design matching modern nutrition dashboards.
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
-
-## React Compiler
-
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
-
-## Expanding the Oxlint configuration
-
-If you are developing a production application, we recommend using TypeScript with type-aware lint rules enabled. Check out the [TS template](https://github.com/vitejs/vite/tree/main/packages/create-vite/template-react-ts) for information on how to integrate TypeScript and Oxlint's TypeScript related rules in your project.
+## Scripts
+- `npm run dev` - Start development server (runs on `http://localhost:5173`)
+- `npm run build` - Build production bundle in `dist/`
+- `npm run preview` - Preview production build

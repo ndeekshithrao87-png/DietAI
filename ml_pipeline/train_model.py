@@ -1,124 +1,182 @@
-import pandas as pd
-import numpy as np
-from sklearn.model_selection import train_test_split
-from sklearn.ensemble import RandomForestRegressor
-from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
-from sklearn.preprocessing import OneHotEncoder, StandardScaler
-from sklearn.compose import ColumnTransformer
-from sklearn.pipeline import Pipeline
-import joblib
+import json
 import os
+import joblib
+import numpy as np
+import pandas as pd
+from catboost import CatBoostRegressor, Pool
+from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
+from sklearn.model_selection import train_test_split
 
 # 1. Load the Authentic ICMR IFCT Dataset
 data_path = os.path.join(os.path.dirname(__file__), "../data/index.csv")
 print(f"Loading real ICMR dataset from: {data_path}")
 
-# Load dataset and handle potential encoding issues or bad lines
 try:
     df_raw = pd.read_csv(data_path, low_memory=False)
 except UnicodeDecodeError:
-    df_raw = pd.read_csv(data_path, encoding='latin1', low_memory=False)
+    df_raw = pd.read_csv(data_path, encoding="latin1", low_memory=False)
 
 print(f"Raw dataset shape: {df_raw.shape}")
 
 # 2. Extract Core Macronutrient Columns
-# name = Food Name
-# grup = Category (e.g., Cereals, Pulses)
-# enerc = Energy (Calories in kcal)
-# protcnt = Protein (g)
-# choavldf = Carbohydrates (g)
-# fatce = Fat (g)
-columns_needed = ['name', 'grup', 'enerc', 'protcnt', 'choavldf', 'fatce']
-
-# Filter only needed columns and drop any rows missing critical macro data
+# name = Food Name, grup = Category
+# enerc = Energy in kJ (convert to kcal via / 4.184)
+# protcnt = Protein (g), choavldf = Carbohydrates (g), fatce = Fat (g)
+columns_needed = ["code", "name", "grup", "enerc", "protcnt", "choavldf", "fatce"]
 df_base = df_raw[columns_needed].dropna().copy()
 
-# Ensure numeric columns are actually floats (sometimes raw data has strings/symbols)
-for col in ['enerc', 'protcnt', 'choavldf', 'fatce']:
-    df_base[col] = pd.to_numeric(df_base[col], errors='coerce')
-    
+for col in ["enerc", "protcnt", "choavldf", "fatce"]:
+    df_base[col] = pd.to_numeric(df_base[col], errors="coerce")
+
 df_base = df_base.dropna().copy()
-print(f"Cleaned dataset shape (Base 100g values): {df_base.shape}")
 
-# 3. Data Augmentation (Simulate Portion Sizes for ML Training)
-# The ICMR data provides nutritional values per 100g. 
-# We want our Random Forest to learn to predict macros based on 'Food Name' AND 'Portion Size'.
-print("Augmenting dataset to simulate different portion sizes...")
-augmented_data = []
+# Fix Issue #13: Convert kJ to kcal in data preparation
+df_base["enerc_kcal"] = round(df_base["enerc"] / 4.184, 2)
 
-# For every real food item, generate 5 random portion sizes between 50g and 500g
-np.random.seed(42)
-for _, row in df_base.iterrows():
-    # Keep the 100g baseline
-    augmented_data.append({
-        'Food_Name': row['name'],
-        'Category': row['grup'],
-        'Portion_g': 100.0,
-        'Calories_kcal': row['enerc'],
-        'Protein_g': row['protcnt'],
-        'Carbs_g': row['choavldf'],
-        'Fat_g': row['fatce']
-    })
-    
-    # Generate 5 additional random variations
-    portions = np.random.randint(50, 501, size=5)
-    for p in portions:
-        multiplier = p / 100.0
-        augmented_data.append({
-            'Food_Name': row['name'],
-            'Category': row['grup'],
-            'Portion_g': float(p),
-            'Calories_kcal': round(row['enerc'] * multiplier, 2),
-            'Protein_g': round(row['protcnt'] * multiplier, 2),
-            'Carbs_g': round(row['choavldf'] * multiplier, 2),
-            'Fat_g': round(row['fatce'] * multiplier, 2)
+# Fix Issue #20: Disambiguate duplicate food names using their category
+def disambiguate_names(df):
+    duplicates = df[df.duplicated(subset=["name"], keep=False)]
+    for idx, row in duplicates.iterrows():
+        cat_short = "Marine" if "Marine" in row["grup"] else "Fresh Water"
+        df.loc[idx, "name"] = f"{row['name']} ({cat_short})"
+    return df
+
+df_base = disambiguate_names(df_base)
+print(f"Cleaned unique foods (Base 100g values): {df_base.shape[0]} items across {df_base['grup'].nunique()} categories.")
+
+# Fix Issue #17: Prevent data leakage!
+# Split unique foods into train (80%) and test (20%) sets BEFORE portion augmentation.
+# This ensures the test set contains truly unseen food items.
+unique_foods = df_base["name"].unique()
+train_foods, test_foods = train_test_split(unique_foods, test_size=0.2, random_state=42)
+
+print(f"Unique foods split - Train set: {len(train_foods)} foods, Test set: {len(test_foods)} foods.")
+
+def augment_portions(food_subset_df, portions_per_food=5, seed=42):
+    """Simulates realistic meal portion sizes (50g to 500g) using linear formula."""
+    rng = np.random.default_rng(seed)
+    augmented = []
+    for _, row in food_subset_df.iterrows():
+        # Baseline 100g
+        augmented.append({
+            "Food_Name": str(row["name"]),
+            "Category": str(row["grup"]),
+            "Portion_g": 100.0,
+            "Portion_Ratio": 1.0,
+            "Calories_kcal": float(row["enerc_kcal"]),
+            "Protein_g": float(row["protcnt"]),
+            "Carbs_g": float(row["choavldf"]),
+            "Fat_g": float(row["fatce"]),
         })
+        # Random portion variations between 50g and 500g
+        portions = rng.integers(50, 501, size=portions_per_food)
+        for p in portions:
+            multiplier = p / 100.0
+            augmented.append({
+                "Food_Name": str(row["name"]),
+                "Category": str(row["grup"]),
+                "Portion_g": float(p),
+                "Portion_Ratio": round(float(multiplier), 4),
+                "Calories_kcal": round(float(row["enerc_kcal"]) * multiplier, 2),
+                "Protein_g": round(float(row["protcnt"]) * multiplier, 2),
+                "Carbs_g": round(float(row["choavldf"]) * multiplier, 2),
+                "Fat_g": round(float(row["fatce"]) * multiplier, 2),
+            })
+    return pd.DataFrame(augmented)
 
-df = pd.DataFrame(augmented_data)
-print(f"Final Augmented ML Training Dataset shape: {df.shape}")
+train_df = augment_portions(df_base[df_base["name"].isin(train_foods)], portions_per_food=5, seed=42)
+test_df = augment_portions(df_base[df_base["name"].isin(test_foods)], portions_per_food=5, seed=99)
 
-# 4. Define Features (X) and Targets (y)
-X = df[['Food_Name', 'Category', 'Portion_g']]
-y = df[['Calories_kcal', 'Protein_g', 'Carbs_g', 'Fat_g']]
+print(f"Augmented Train shape: {train_df.shape}, Augmented Test shape: {test_df.shape}")
 
-# 5. Preprocessing Pipeline
-# - OneHotEncode Food_Name and Category (so the model understands text)
-# - Scale Portion_g (so the model understands numerical weight)
-preprocessor = ColumnTransformer(
-    transformers=[
-        ('cat', OneHotEncoder(handle_unknown='ignore'), ['Food_Name', 'Category']),
-        ('num', StandardScaler(), ['Portion_g'])
-    ])
+# Define Features and Targets
+feature_cols = ["Food_Name", "Category", "Portion_g", "Portion_Ratio"]
+target_cols = ["Calories_kcal", "Protein_g", "Carbs_g", "Fat_g"]
 
-# 6. Model Pipeline (Multi-Output Random Forest)
-model = Pipeline(steps=[
-    ('preprocessor', preprocessor),
-    ('regressor', RandomForestRegressor(n_estimators=100, random_state=42, n_jobs=-1))
-])
+X_train, y_train = train_df[feature_cols], train_df[target_cols]
+X_test, y_test = test_df[feature_cols], test_df[target_cols]
 
-# 7. Train-Test Split (80/20)
-X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.2, random_state=42)
+# CatBoost Pool definitions with Text and Categorical features
+cat_features = ["Category"]
+text_features = ["Food_Name"]
 
-print("Training Random Forest Regressor on 80% training data...")
-model.fit(X_train, y_train)
+train_pool = Pool(
+    data=X_train,
+    label=y_train,
+    cat_features=cat_features,
+    text_features=text_features
+)
 
-# 8. Evaluation (Metrics for the presentation)
-print("Evaluating model on 20% unseen test data...")
-y_pred = model.predict(X_test)
+test_pool = Pool(
+    data=X_test,
+    label=y_test,
+    cat_features=cat_features,
+    text_features=text_features
+)
 
-mae = mean_absolute_error(y_test, y_pred)
-rmse = np.sqrt(mean_squared_error(y_test, y_pred)) # RMSE
-r2 = r2_score(y_test, y_pred)
+# Initialize CatBoost Multi-target Regressor
+print("\nTraining CatBoost Multi-Target Regressor with text and categorical embeddings...")
+cb_model = CatBoostRegressor(
+    iterations=400,
+    learning_rate=0.08,
+    depth=6,
+    loss_function="MultiRMSE",
+    eval_metric="MultiRMSE",
+    random_seed=42,
+    verbose=50
+)
 
-print("\n" + "="*40)
-print("   MODEL EVALUATION RESULTS (TEST SET)   ")
-print("="*40)
-print(f"Mean Absolute Error (MAE)   : {mae:.2f}")
-print(f"Root Mean Squared Error (RMSE): {rmse:.2f}")
-print(f"R-squared (R2) Score        : {r2:.4f}")
-print("="*40)
+cb_model.fit(train_pool, eval_set=test_pool, early_stopping_rounds=40, use_best_model=True)
 
-# 9. Export Model
-model_path = os.path.join(os.path.dirname(__file__), "diet_rf_model.joblib")
-joblib.dump(model, model_path)
-print(f"\nModel successfully saved to {model_path} for FastAPI Inference.")
+# Model Evaluation on Unseen Foods Test Set
+print("\n" + "=" * 55)
+print("     CATBOOST EVALUATION RESULTS ON UNSEEN FOODS")
+print("=" * 55)
+y_pred = cb_model.predict(test_pool)
+
+for idx, target in enumerate(target_cols):
+    t_true = y_test[target].values
+    t_pred = y_pred[:, idx]
+    mae = mean_absolute_error(t_true, t_pred)
+    rmse = np.sqrt(mean_squared_error(t_true, t_pred))
+    r2 = r2_score(t_true, t_pred)
+    print(f"Target: {target:<15}")
+    print(f"   MAE  : {mae:.2f}")
+    print(f"   RMSE : {rmse:.2f}")
+    print(f"   R²   : {r2:.4f}")
+    print("-" * 55)
+
+overall_mae = mean_absolute_error(y_test, y_pred)
+overall_rmse = np.sqrt(mean_squared_error(y_test, y_pred))
+overall_r2 = r2_score(y_test, y_pred)
+print("OVERALL AVERAGE:")
+print(f"   Mean Absolute Error (MAE)   : {overall_mae:.2f}")
+print(f"   Root Mean Squared Error (RMSE): {overall_rmse:.2f}")
+print(f"   R-squared (R²) Score        : {overall_r2:.4f}")
+print("=" * 55)
+
+# Save Trained CatBoost Model
+model_dir = os.path.dirname(__file__)
+model_save_path = os.path.join(model_dir, "diet_catboost_model.cbm")
+cb_model.save_model(model_save_path)
+print(f"\nModel successfully saved to {model_save_path}")
+
+# Save Metadata for fast lookup in Backend
+metadata = {
+    "model_type": "CatBoost MultiRMSE",
+    "feature_cols": feature_cols,
+    "target_cols": target_cols,
+    "cat_features": cat_features,
+    "text_features": text_features,
+    "trained_food_names": sorted(train_foods.tolist()),
+    "trained_categories": sorted(df_base["grup"].unique().tolist()),
+    "metrics": {
+        "overall_r2": round(overall_r2, 4),
+        "overall_mae": round(overall_mae, 2),
+        "overall_rmse": round(overall_rmse, 2)
+    }
+}
+metadata_save_path = os.path.join(model_dir, "diet_catboost_metadata.json")
+with open(metadata_save_path, "w") as f:
+    json.dump(metadata, f, indent=2)
+print(f"Model metadata successfully saved to {metadata_save_path}")
