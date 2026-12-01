@@ -121,8 +121,8 @@ class SuggestMealsRequest(BaseModel):
     allergies: str = Field(default="", max_length=200)
     goal: str = Field(default="maintain", max_length=30)
 
-# 1. Health check endpoint
-@app.get("/")
+# 1. Health check endpoint (supports both GET and HEAD for UptimeRobot)
+@app.api_route("/", methods=["GET", "HEAD"])
 def home():
     return {
         "status": "online",
