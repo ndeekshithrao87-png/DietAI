@@ -1814,3 +1814,268 @@ textarea {
     grid-template-columns: 1fr;
   }
 }
+
+/* ==========================================================================
+   Mobile & Narrow Screen Adaptive Polish (320px - 768px)
+   ========================================================================== */
+html,
+body {
+  overflow-x: clip;
+}
+
+@media (max-width: 768px) {
+  .container {
+    padding-inline: 16px;
+  }
+
+  .header-inner {
+    height: 60px;
+    gap: 10px;
+  }
+
+  .header-actions {
+    gap: 8px;
+  }
+
+  /* Keep status dot compact on narrow phones */
+  .status-pill {
+    padding: 6px 9px;
+  }
+
+  .status-text {
+    display: none;
+  }
+
+  .user-chip {
+    padding: 2px 8px 2px 3px;
+    gap: 6px;
+  }
+
+  .signout-btn {
+    display: none;
+  }
+
+  /* Hero section mobile proportions */
+  .hero-section {
+    padding-block: 28px 28px;
+  }
+
+  .hero-grid {
+    gap: 24px;
+  }
+
+  .hero-title {
+    font-size: clamp(32px, 9vw, 44px);
+    margin-bottom: 14px;
+  }
+
+  .hero-subtext {
+    font-size: 14.5px;
+    margin-bottom: 20px;
+  }
+
+  .hero-cta-row {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+    margin-bottom: 24px;
+  }
+
+  .hero-cta-row .btn-primary,
+  .hero-cta-row .btn-secondary {
+    padding: 11px 12px;
+    font-size: 13px;
+    width: 100%;
+  }
+
+  .hero-stats {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 12px;
+    padding-top: 18px;
+  }
+
+  .hero-stat-value {
+    font-size: 17px;
+  }
+
+  .hero-stat-label {
+    font-size: 11px;
+  }
+
+  .hero-showcase {
+    padding: 18px 14px;
+    gap: 12px;
+    border-radius: 20px;
+  }
+
+  .showcase-card {
+    padding: 15px 16px;
+  }
+
+  .showcase-kcal {
+    font-size: 26px;
+  }
+
+  /* Studio & Cards */
+  .studio-section {
+    padding-block: 24px 32px;
+  }
+
+  .section-heading {
+    font-size: clamp(26px, 7.5vw, 34px);
+    margin-bottom: 18px;
+  }
+
+  .card {
+    padding: 18px 16px;
+    border-radius: 18px;
+  }
+
+  .segmented-tab {
+    font-size: 12px;
+    padding: 8px 6px;
+    white-space: nowrap;
+  }
+
+  /* Prevent mobile browser auto-zoom on input focus */
+  .input-control,
+  .select-control,
+  .textarea-control,
+  .stepper-input,
+  .weight-input {
+    font-size: 16px;
+  }
+
+  .result-header {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .result-title {
+    font-size: 19px;
+  }
+
+  /* Keep Donut + Legend side-by-side cleanly on phones */
+  .donut-row {
+    flex-direction: row;
+    align-items: center;
+    gap: 16px;
+  }
+
+  .donut-wrap {
+    width: 96px;
+    height: 96px;
+  }
+
+  .donut-wrap svg {
+    width: 96px;
+    height: 96px;
+  }
+
+  .donut-kcal-num {
+    font-size: 18px;
+  }
+
+  .result-actions-row {
+    flex-direction: column;
+  }
+
+  .result-actions-row .btn-primary,
+  .result-actions-row .btn-secondary {
+    width: 100%;
+    min-height: 44px;
+  }
+
+  /* Daily Meal Log mobile layout */
+  .log-section {
+    padding-block: 16px 40px;
+  }
+
+  .log-card {
+    border-radius: 18px;
+  }
+
+  .log-left,
+  .log-right {
+    padding: 20px 16px;
+  }
+
+  .log-macro-grid {
+    gap: 8px;
+  }
+
+  .log-macro-card {
+    padding: 10px 8px;
+  }
+
+  .log-macro-card .val {
+    font-size: 15px;
+  }
+
+  .log-footer-actions {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .log-ai-btns {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+  }
+
+  .coach-trigger-btn {
+    width: 100%;
+    padding: 10px 10px;
+    font-size: 12.5px;
+  }
+
+  .checkin-row,
+  .weight-row {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  /* 3-Tier Engine & Footer */
+  .engine-section {
+    padding-block: 12px 44px;
+  }
+
+  .tier-card {
+    padding: 20px 18px;
+  }
+
+  .site-footer {
+    padding-block: 22px;
+  }
+
+  /* Modals on mobile */
+  .modal-dialog {
+    width: calc(100% - 20px);
+    max-height: 90dvh;
+    overflow-y: auto;
+  }
+
+  .modal-card {
+    padding: 20px 16px;
+  }
+
+  .modal-title {
+    font-size: 24px;
+  }
+}
+
+@media (max-width: 390px) {
+  .hero-cta-row {
+    grid-template-columns: 1fr;
+  }
+
+  .log-ai-btns {
+    grid-template-columns: 1fr;
+  }
+
+  .donut-row {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+}

@@ -1,0 +1,25 @@
+{
+  "name": "DietAI — Nutrition & AI Meal Companion",
+  "short_name": "DietAI",
+  "description": "Precision Indian & global nutrition tracking powered by ICMR-IFCT, CatBoost ML, and Google Gemini.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#F9F8F4",
+  "theme_color": "#124E35",
+  "icons": [
+    {
+      "src": "/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

@@ -5,6 +5,8 @@ export default function Navbar({
   geminiReady,
   user,
   dailyCalorieTarget,
+  canInstall,
+  onInstallApp,
   onOpenAuth,
   onOpenProfile,
   onSignOut,
@@ -53,6 +55,17 @@ export default function Navbar({
             Goal: {dailyCalorieTarget?.toLocaleString() || '2,200'} kcal
           </button>
 
+          {canInstall && (
+            <button
+              type="button"
+              className="nav-pill-btn"
+              onClick={onInstallApp}
+              title="Install DietAI as an Android app"
+            >
+              Install App
+            </button>
+          )}
+
           {user ? (
             <div className="user-chip">
               <span className="user-avatar" aria-hidden="true">
@@ -99,6 +112,13 @@ export default function Navbar({
                   Personal Goals ({dailyCalorieTarget} kcal)
                 </button>
               </li>
+              {canInstall && (
+                <li>
+                  <button type="button" className="link-btn" onClick={onInstallApp}>
+                    Install Android App
+                  </button>
+                </li>
+              )}
               <li>
                 {user ? (
                   <button type="button" className="link-btn" onClick={onSignOut}>

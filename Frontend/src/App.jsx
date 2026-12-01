@@ -145,6 +145,9 @@ function App() {
   const [suggestLoading, setSuggestLoading] = useState(false)
   const [mealSuggestions, setMealSuggestions] = useState(null)
 
+  // PWA Install prompt state
+  const [deferredInstallPrompt, setDeferredInstallPrompt] = useState(null)
+
   // Current selected day's state
   const currentDayData = useMemo(
     () =>
@@ -175,6 +178,22 @@ function App() {
   useEffect(() => {
     logsRef.current = logsByDate
   }, [logsByDate])
+
+  useEffect(() => {
+    const handleBeforeInstall = (e) => {
+      e.preventDefault()
+      setDeferredInstallPrompt(e)
+    }
+    window.addEventListener('beforeinstallprompt', handleBeforeInstall)
+    return () => window.removeEventListener('beforeinstallprompt', handleBeforeInstall)
+  }, [])
+
+  const handleInstallApp = async () => {
+    if (!deferredInstallPrompt) return
+    deferredInstallPrompt.prompt()
+    await deferredInstallPrompt.userChoice
+    setDeferredInstallPrompt(null)
+  }
 
   // Subscribe to Firebase Auth & load user Firestore data
   useEffect(() => {
@@ -698,6 +717,8 @@ function App() {
         geminiReady={geminiReady}
         user={user}
         dailyCalorieTarget={profile.targets?.calories}
+        canInstall={Boolean(deferredInstallPrompt)}
+        onInstallApp={handleInstallApp}
         onOpenAuth={() => setAuthModalOpen(true)}
         onOpenProfile={() => setProfileModalOpen(true)}
         onSignOut={handleSignOut}
