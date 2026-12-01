@@ -2079,3 +2079,22 @@ body {
     align-items: flex-start;
   }
 }
+
+/* Camera & Gallery Upload Controls */
+.camera-actions-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.camera-actions-row .btn-secondary {
+  width: 100%;
+  padding: 10px 12px;
+  font-size: 13px;
+}
+
+.vision-submit-row {
+  display: flex;
+  gap: 10px;
+}

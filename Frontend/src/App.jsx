@@ -135,6 +135,7 @@ function App() {
   const [imagePreview, setImagePreview] = useState(null)
   const [isDragging, setIsDragging] = useState(false)
   const fileInputRef = useRef(null)
+  const cameraInputRef = useRef(null)
 
   // Natural Language Meal state
   const [mealText, setMealText] = useState('')
@@ -410,14 +411,71 @@ function App() {
     runPrediction(preset.food, preset.category, preset.portion)
   }
 
-  const handleFileSelect = (file) => {
+  const compressImageForUpload = (file) =>
+    new Promise((resolve) => {
+      if (file.size <= 700 * 1024) {
+        resolve(file)
+        return
+      }
+      const img = new Image()
+      const objectUrl = URL.createObjectURL(file)
+      img.onload = () => {
+        URL.revokeObjectURL(objectUrl)
+        const maxDim = 1280
+        let { width, height } = img
+        if (width > maxDim || height > maxDim) {
+          if (width >= height) {
+            height = Math.round((height * maxDim) / width)
+            width = maxDim
+          } else {
+            width = Math.round((width * maxDim) / height)
+            height = maxDim
+          }
+        }
+        const canvas = document.createElement('canvas')
+        canvas.width = width
+        canvas.height = height
+        const ctx = canvas.getContext('2d')
+        if (!ctx) {
+          resolve(file)
+          return
+        }
+        ctx.drawImage(img, 0, 0, width, height)
+        canvas.toBlob(
+          (blob) => {
+            if (!blob) {
+              resolve(file)
+              return
+            }
+            resolve(new File([blob], 'meal-photo.jpg', { type: 'image/jpeg' }))
+          },
+          'image/jpeg',
+          0.85
+        )
+      }
+      img.onerror = () => {
+        URL.revokeObjectURL(objectUrl)
+        resolve(file)
+      }
+      img.src = objectUrl
+    })
+
+  const handleFileSelect = async (file) => {
     if (!file || !file.type.startsWith('image/')) {
       setError('Please select a valid image file (PNG, JPG, WEBP).')
       return
     }
-    setSelectedImage(file)
-    setImagePreview(URL.createObjectURL(file))
     setError('')
+    const prepared = await compressImageForUpload(file)
+    setSelectedImage(prepared)
+    setImagePreview(URL.createObjectURL(prepared))
+  }
+
+  const clearSelectedImage = () => {
+    setSelectedImage(null)
+    setImagePreview(null)
+    if (fileInputRef.current) fileInputRef.current.value = ''
+    if (cameraInputRef.current) cameraInputRef.current.value = ''
   }
 
   const handleDrop = (e) => {
@@ -895,6 +953,43 @@ function App() {
 
                   {activeTab === 'vision' && (
                     <div>
+                      <input
+                        ref={cameraInputRef}
+                        type="file"
+                        accept="image/*"
+                        capture="environment"
+                        className="sr-only"
+                        onChange={(e) => handleFileSelect(e.target.files?.[0])}
+                      />
+                      <input
+                        ref={fileInputRef}
+                        type="file"
+                        accept="image/*"
+                        className="sr-only"
+                        onChange={(e) => handleFileSelect(e.target.files?.[0])}
+                      />
+
+                      <div className="camera-actions-row">
+                        <button
+                          type="button"
+                          className="btn-secondary"
+                          onClick={() => cameraInputRef.current?.click()}
+                        >
+                          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                            <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z" />
+                            <circle cx="12" cy="13" r="4" />
+                          </svg>
+                          Take Photo
+                        </button>
+                        <button
+                          type="button"
+                          className="btn-secondary"
+                          onClick={() => fileInputRef.current?.click()}
+                        >
+                          Choose Photo
+                        </button>
+                      </div>
+
                       <div
                         className={`dropzone ${isDragging ? 'dragging' : ''}`}
                         onDragOver={(e) => { e.preventDefault(); setIsDragging(true) }}
@@ -910,13 +1005,6 @@ function App() {
                           }
                         }}
                       >
-                        <input
-                          ref={fileInputRef}
-                          type="file"
-                          accept="image/*"
-                          className="sr-only"
-                          onChange={(e) => handleFileSelect(e.target.files?.[0])}
-                        />
                         {imagePreview ? (
                           <img
                             src={imagePreview}
@@ -926,23 +1014,36 @@ function App() {
                         ) : (
                           <>
                             <p className="dropzone-title">
-                              Drop a meal photo here, or click to browse
+                              Tap Take Photo on mobile, or drop an image here
                             </p>
                             <p className="dropzone-sub">
-                              Supports JPG, PNG, WEBP &middot; Powered by Gemini Vision
+                              Supports JPG, PNG, WEBP &middot; Auto-compressed for fast upload
                             </p>
                           </>
                         )}
                       </div>
 
-                      <button
-                        type="button"
-                        className="btn-primary btn-full"
-                        onClick={analyzeImage}
-                        disabled={loading || !selectedImage}
-                      >
-                        {loading ? 'Scanning photo...' : 'Scan Meal Photo'}
-                      </button>
+                      <div className="vision-submit-row">
+                        {imagePreview && (
+                          <button
+                            type="button"
+                            className="btn-secondary"
+                            onClick={clearSelectedImage}
+                            disabled={loading}
+                          >
+                            Retake
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="btn-primary"
+                          style={{ flex: 1 }}
+                          onClick={analyzeImage}
+                          disabled={loading || !selectedImage}
+                        >
+                          {loading ? 'Scanning photo...' : 'Scan Meal Photo'}
+                        </button>
+                      </div>
                     </div>
                   )}
 
