@@ -1,136 +1,121 @@
-# 🥗 DietAI - Nutrition & Calorie Predictor
+# DietAI — Precision Nutrition & AI Meal Companion
 
-DietAI is a full-stack health & nutrition application that delivers exact macronutrient and calorie tracking using the **ICMR - Indian Food Composition Tables (IFCT 2017)** dataset, combined with a **Machine Learning Random Forest model** for custom items and **Google Gemini Vision & AI** for photo and natural language meal recognition.
+DietAI is a full-stack nutrition and meal-planning application powered by a **3-Tier Nutrition Engine**:
+1. **ICMR - Indian Food Composition Tables (IFCT 2017)** exact lab-measured lookup (542 foods across 20 categories)
+2. **CatBoost MultiRMSE** supervised multi-target regression (`ml_pipeline/diet_catboost_model.cbm`, overall $R^2 = 0.9091$)
+3. **Google Gemini AI** (`google-genai` SDK) for unlisted cooked dishes, photo scanning, natural-language meal parsing, personalized coaching, and next-meal recommendations
 
----
-
-## 🚀 Features & Capabilities
-
-1. **Exact IFCT Nutritional Calculation & Lookup:**
-   - Powered by 542 real food items across 20 verified categories from the National Institute of Nutrition (ICMR).
-   - Accurately scales linear portions from 1g to 5,000g ($Value = Value_{100g} \times \frac{\text{Portion}}{100}$).
-2. **Machine Learning Fallback:**
-   - Multi-output Random Forest Regressor trained on the IFCT dataset without data leakage.
-   - Provides macro estimations when custom or unseen food items are queried, flagging estimations with explicit warnings.
-3. **Vision AI Food Recognition (Gemini Vision):**
-   - Upload or drag-and-drop meal images to automatically detect dish names, categories, portion estimates, and nutritional macros.
-4. **Natural Language Meal Breakdown:**
-   - Type entire meal descriptions (e.g., *"2 rotis with a bowl of dal tadka and cucumber salad"*) to automatically decompose dishes into individual portioned items.
-5. **Daily Meal Log & Running Totals:**
-   - Add items to a daily meal log to compute combined total Calories (kcal), Protein (g), Carbohydrates (g), and Fats (g).
-6. **Modern UI:**
-   - Fast React 19 + Vite dark-mode dashboard with interactive portion steppers ($\pm 25\text{g}$).
+User profiles, goals, BMI, favorites, and daily logs sync in real time with **Firebase Authentication** and **Cloud Firestore**.
 
 ---
 
-## 🛠️ Tech Stack & Architecture
+## Features & Capabilities
 
-- **Frontend:** React (Vite), Modern Dark Theme UI
-- **Backend:** FastAPI (Python), Uvicorn, Pydantic v2
-- **Data & ML:** ICMR-IFCT 2017 Dataset (`data/index.csv`), Scikit-Learn Multi-Output Random Forest (`ml_pipeline/diet_rf_model.joblib`), Pandas, NumPy
+1. **3-Tier Nutrition Prediction (`POST /predict`):**
+   - Exact IFCT lookup with linear portion scaling (1g–5,000g).
+   - CatBoost Multi-Target Regressor (`MultiRMSE`) with native text and categorical features.
+   - Automatic escalation to Gemini AI for complex/cooked dishes (e.g., *Butter Chicken*, *Margherita Pizza*) with confidence and reasoning.
+2. **Vision AI Food Scanner (`POST /analyze-image`):**
+   - Drag-and-drop meal photos to detect dish name, category, portion weight, and macronutrients.
+3. **Natural Language Meal Breakdown (`POST /analyze-meal-text`):**
+   - Describe a full meal (e.g., *"2 chapatis, 1 bowl dal tadka, and 100g curd"*) to decompose and log each item automatically.
+4. **Firebase Auth & Cloud Firestore Sync:**
+   - Google Sign-In and Email/Password authentication (with guest `localStorage` fallback).
+   - Per-user security rules in `firestore.rules` protecting `users/{uid}`, `dailyLogs/{dateKey}`, and `favorites/{favId}`.
+5. **Personalized Goals, BMI & Daily Tracker:**
+   - Mifflin-St Jeor BMR/TDEE calculator for custom Calorie, Protein, Carbs, Fat, and Water targets.
+   - Automatic BMI & category calculation, weight check-ins, hydration tracker, multi-day date switcher, **My Usuals** one-tap favorites, and a 7-Day Calorie Trend chart.
+6. **AI Diet Coach & "What to Eat Next?" (`POST /coach-feedback`, `POST /suggest-meals`):**
+   - Evaluates your plate against your personal targets, dietary preference, and allergies, and suggests tailored next meals based on your remaining calorie and macro budget.
+
+---
+
+## Tech Stack & Architecture
+
+- **Frontend:** React 19, Vite, Firebase Web SDK (`firebase/auth`, `firebase/firestore`)
+- **Backend:** FastAPI, Uvicorn, Pydantic v2
+- **Data & ML:** ICMR-IFCT 2017 (`data/index.csv`), CatBoost MultiRMSE (`ml_pipeline/diet_catboost_model.cbm`), Pandas, NumPy, Scikit-Learn
 - **Vision & LLM:** Google Gemini (`google-genai` SDK)
-- **Testing:** Pytest, HTTPX
+- **Database & Auth:** Firebase Authentication + Cloud Firestore (`firestore.rules`)
+- **Testing:** Pytest, HTTPX, Oxlint
 
 ---
 
-## 📦 Getting Started (Local Setup)
+## Getting Started (Local Setup)
 
 ### 1. Prerequisites
 - **Node.js** (v18+)
 - **Python** (v3.10+)
 
----
-
-### 2. Environment & Dependency Setup
-
-1. Clone or open the repository root:
+### 2. Backend & Environment Setup
+1. From the project root:
    ```bash
    cd DietAI
-   ```
-
-2. Create and activate a Python virtual environment:
-   ```bash
-   # On Windows:
    python -m venv .venv
+   # Windows:
    .venv\Scripts\activate
-
-   # On macOS / Linux:
-   python3 -m venv .venv
+   # macOS / Linux:
    source .venv/bin/activate
    ```
-
-3. Install required Python packages from the root `requirements.txt`:
+2. Install Python dependencies:
    ```bash
    pip install -r requirements.txt
    ```
+3. Configure `.env` (or `Backend/.env`) from `.env.example` and add your [Google AI Studio](https://aistudio.google.com/) key:
+   ```env
+   GEMINI_API_KEY=your_gemini_api_key_here
+   ALLOWED_ORIGINS=http://localhost:5173,http://127.0.0.1:5173
+   PORT=8000
+   ```
 
-4. Configure your `.env` file:
-   - Copy `.env.example` to `Backend/.env`:
-     ```bash
-     cp .env.example Backend/.env
-     ```
-   - Add your Gemini API key from [Google AI Studio](https://aistudio.google.com/):
-     ```env
-     GEMINI_API_KEY=your_gemini_api_key_here
-     ALLOWED_ORIGINS=http://localhost:5173,http://127.0.0.1:5173
-     PORT=8000
-     ```
-
----
-
-### 3. Model Training & Data Preparation (Optional / Maintenance)
-
-The pre-trained model `diet_rf_model.joblib` is stored inside `ml_pipeline/`. If you want to retrain the model on the raw IFCT dataset:
+### 3. Model Training (Optional)
+The trained CatBoost model (`ml_pipeline/diet_catboost_model.cbm`) and metadata (`ml_pipeline/diet_catboost_metadata.json`) are ready to use. To retrain from scratch:
 ```bash
 python ml_pipeline/train_model.py
 ```
-This script:
-- Converts energy from kilojoules (kJ) to kilocalories (kcal).
-- Disambiguates duplicate food names.
-- Splits unique foods (80/20 train/test) to prevent data leakage.
-- Reports individual evaluation metrics ($R^2$, MAE, RMSE) for Calories, Protein, Carbs, and Fat separately.
-
----
+This script converts kJ to kcal (`/ 4.184`), disambiguates duplicate food names, splits unique foods 80/20 before portion augmentation to prevent data leakage, and reports per-target $R^2$, MAE, and RMSE on unseen foods.
 
 ### 4. Running the Backend Server
-
-From the project root:
 ```bash
 python -m uvicorn Backend.main:app --reload --port 8000
 ```
-- API root: `http://localhost:8000`
-- Interactive Swagger docs: `http://localhost:8000/docs`
+- API root: `http://127.0.0.1:8000`
+- Swagger docs: `http://127.0.0.1:8000/docs`
+
+### 5. Frontend & Firebase Setup
+1. Create `Frontend/.env` with your Firebase Web App config:
+   ```env
+   VITE_API_URL=http://127.0.0.1:8000
+   VITE_FIREBASE_API_KEY=...
+   VITE_FIREBASE_AUTH_DOMAIN=...
+   VITE_FIREBASE_PROJECT_ID=...
+   VITE_FIREBASE_STORAGE_BUCKET=...
+   VITE_FIREBASE_MESSAGING_SENDER_ID=...
+   VITE_FIREBASE_APP_ID=...
+   ```
+2. Install dependencies and start Vite:
+   ```bash
+   cd Frontend
+   npm install
+   npm run dev
+   ```
+   Open `http://localhost:5173` in your browser.
 
 ---
 
-### 5. Running the Frontend App
+## Running Automated Tests
 
-Open a new terminal window:
-```bash
-cd Frontend
-npm install
-npm run dev
-```
-- The frontend will run at: `http://localhost:5173`
-
----
-
-## 🧪 Running Automated Tests
-
-Run the backend test suite with Pytest:
 ```bash
 pytest tests/ -v
 ```
-All unit tests verify:
-- Health check & API metadata
-- Category listing (20 IFCT categories)
-- Food search autocomplete
-- Exact IFCT matching with linear portion scaling
-- Unknown food detection with ML fallback warnings
-- Strict input validation (rejecting negative, zero, or >5000g portions)
-- Natural language meal parsing
+And for the frontend:
+```bash
+cd Frontend
+npm run lint
+npm run build
+```
 
 ---
 
-## 📄 License
-MIT License. Data derived from the ICMR-IFCT (Indian Food Composition Tables) 2017.
+## License
+MIT License. Nutrition reference data derived from the ICMR-IFCT (Indian Food Composition Tables) 2017.

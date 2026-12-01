@@ -1,5 +1,24 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { onAuthStateChanged, signOut } from 'firebase/auth'
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  getDocs,
+  serverTimestamp,
+  setDoc,
+} from 'firebase/firestore'
 import './App.css'
+import { auth, db } from './firebase'
+import { calculateBMI, calculateTargets, DEFAULT_PROFILE, getDateKey, getLast7DateKeys } from './utils/nutritionGoals'
+import Navbar from './components/Navbar'
+import Hero from './components/Hero'
+import ResultsPanel from './components/ResultsPanel'
+import MealLog from './components/MealLog'
+import AuthModal from './components/AuthModal'
+import ProfileModal from './components/ProfileModal'
+import { Footer, HowItWorks } from './components/HowItWorks'
 
 const API_URL = import.meta.env.VITE_API_URL || 'http://127.0.0.1:8000'
 
@@ -23,52 +42,296 @@ const FALLBACK_CATEGORIES = [
   'Other Vegetables',
   'Poultry',
   'Roots and Tubers',
-  'Sugars'
+  'Sugars',
 ]
 
+const QUICK_TRY_PRESETS = [
+  { label: 'Bajra', food: 'Bajra', category: 'Cereals and Millets', portion: 150 },
+  { label: 'Butter Chicken', food: 'Butter Chicken', category: 'Miscellaneous Foods', portion: 200 },
+  { label: 'Apple', food: 'Apple', category: 'Fruits', portion: 150 },
+]
+
+const SAMPLE_RESULT = {
+  food_item: 'Butter Chicken',
+  category: 'Miscellaneous Foods',
+  portion_g: 200,
+  portion_label: '1 bowl (200 g)',
+  source: 'Gemini AI Prediction',
+  ai_reasoning: 'Cooked restaurant dish not found in IFCT. Estimated from chicken, butter, tomato and cream.',
+  ai_confidence: '86%',
+  predictions: {
+    Calories_kcal: 380,
+    Protein_g: 24,
+    Carbs_g: 12,
+    Fat_g: 26,
+  },
+}
+
+const GUEST_STORAGE_KEY = 'dietai_guest_state_v1'
+
+function computeTotals(items) {
+  return items.reduce(
+    (acc, item) => ({
+      calories: acc.calories + (Number(item.predictions?.Calories_kcal) || 0),
+      protein: acc.protein + (Number(item.predictions?.Protein_g) || 0),
+      carbs: acc.carbs + (Number(item.predictions?.Carbs_g) || 0),
+      fat: acc.fat + (Number(item.predictions?.Fat_g) || 0),
+    }),
+    { calories: 0, protein: 0, carbs: 0, fat: 0 }
+  )
+}
+
+function readGuestState() {
+  try {
+    const raw = localStorage.getItem(GUEST_STORAGE_KEY)
+    return raw ? JSON.parse(raw) : {}
+  } catch {
+    return {}
+  }
+}
+
 function App() {
-  const [activeTab, setActiveTab] = useState('single') // 'single', 'vision', 'meal'
+  const todayKey = useMemo(() => getDateKey(), [])
+  const [guestInit] = useState(() => readGuestState())
+
+  // Backend status
+  const [apiOnline, setApiOnline] = useState(false)
+  const [geminiReady, setGeminiReady] = useState(false)
+  const [databaseCount, setDatabaseCount] = useState(542)
   const [categories, setCategories] = useState(FALLBACK_CATEGORIES)
-  
-  // Single Food form state
-  const [foodName, setFoodName] = useState('')
-  const [category, setCategory] = useState(FALLBACK_CATEGORIES[1]) // Default to Cereals and Millets
-  const [portion, setPortion] = useState('100')
-  const [results, setResults] = useState(null)
-  const [warning, setWarning] = useState('')
+
+  // Auth & Personalization state
+  const [user, setUser] = useState(null)
+  const [authModalOpen, setAuthModalOpen] = useState(false)
+  const [profileModalOpen, setProfileModalOpen] = useState(false)
+  const [profile, setProfile] = useState(() => guestInit.profile || DEFAULT_PROFILE)
+
+  // Daily Logs map keyed by YYYY-MM-DD (empty by default)
+  const [selectedDate, setSelectedDate] = useState(todayKey)
+  const [logsByDate, setLogsByDate] = useState(() => guestInit.logsByDate || {})
+  const logsRef = useRef(logsByDate)
+  const [favorites, setFavorites] = useState(() => guestInit.favorites || [])
+  const [syncError, setSyncError] = useState('')
+
+  // Studio tabs: 'single' | 'vision' | 'meal'
+  const [activeTab, setActiveTab] = useState('single')
+
+  // Single food lookup state
+  const [foodName, setFoodName] = useState('Butter Chicken')
+  const [category, setCategory] = useState('Miscellaneous Foods')
+  const [portion, setPortion] = useState('200')
+  const [suggestions, setSuggestions] = useState([])
+  const [showSuggestions, setShowSuggestions] = useState(false)
+
+  // Results & feedback state
+  const [results, setResults] = useState(SAMPLE_RESULT)
+  const [isSample, setIsSample] = useState(true)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
-  
+  const [justAdded, setJustAdded] = useState(false)
+
   // Vision AI state
   const [selectedImage, setSelectedImage] = useState(null)
   const [imagePreview, setImagePreview] = useState(null)
   const [isDragging, setIsDragging] = useState(false)
-  const [visionNotice, setVisionNotice] = useState('')
   const fileInputRef = useRef(null)
 
-  // Natural Language Meal Text state
+  // Natural Language Meal state
   const [mealText, setMealText] = useState('')
-  const [mealTextNotice, setMealTextNotice] = useState('')
+  const [mealSummary, setMealSummary] = useState('')
 
-  // Multi-food Meal Log state
-  const [mealLog, setMealLog] = useState([])
+  // AI Coach & Next Meal Planner state
+  const [coachLoading, setCoachLoading] = useState(false)
+  const [suggestLoading, setSuggestLoading] = useState(false)
+  const [mealSuggestions, setMealSuggestions] = useState(null)
 
-  // Load categories from API on mount
+  // Current selected day's state
+  const currentDayData = useMemo(
+    () =>
+      logsByDate[selectedDate] || {
+        items: [],
+        waterMl: 0,
+        weightKg: null,
+        coachFeedback: null,
+      },
+    [logsByDate, selectedDate]
+  )
+  const mealLog = useMemo(() => currentDayData.items || [], [currentDayData])
+  const mealTotals = useMemo(() => computeTotals(mealLog), [mealLog])
+
+  // Persist guest state to localStorage when not signed in
   useEffect(() => {
+    if (user) return
+    try {
+      localStorage.setItem(
+        GUEST_STORAGE_KEY,
+        JSON.stringify({ profile, logsByDate, favorites })
+      )
+    } catch {
+      // Ignore quota errors
+    }
+  }, [user, profile, logsByDate, favorites])
+
+  useEffect(() => {
+    logsRef.current = logsByDate
+  }, [logsByDate])
+
+  // Subscribe to Firebase Auth & load user Firestore data
+  useEffect(() => {
+    if (!auth) return undefined
+    const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
+      setUser(firebaseUser)
+      setSyncError('')
+      if (!firebaseUser || !db) return
+
+      try {
+        // 1. Load Profile
+        const profileSnap = await getDoc(doc(db, 'users', firebaseUser.uid))
+        if (profileSnap.exists()) {
+          const data = profileSnap.data()
+          const computedBmi = data.bmi
+            ? { bmi: data.bmi, bmiCategory: data.bmiCategory || 'Normal' }
+            : calculateBMI(data.weightKg, data.heightCm)
+          setProfile((prev) => ({ ...prev, ...data, ...computedBmi }))
+        }
+
+        // 2. Load Daily Logs
+        const logsSnap = await getDocs(collection(db, 'users', firebaseUser.uid, 'dailyLogs'))
+        const loadedLogs = {}
+        logsSnap.forEach((d) => {
+          loadedLogs[d.id] = d.data()
+        })
+        logsRef.current = loadedLogs
+        setLogsByDate(loadedLogs)
+
+        // 3. Load Favorites
+        const favSnap = await getDocs(collection(db, 'users', firebaseUser.uid, 'favorites'))
+        const loadedFavs = []
+        favSnap.forEach((d) => {
+          loadedFavs.push({ id: d.id, ...d.data() })
+        })
+        setFavorites(loadedFavs)
+      } catch (err) {
+        console.warn('Firestore load warning:', err.message)
+        setSyncError(err.message || 'Could not load cloud data.')
+      }
+    })
+    return () => unsubscribe()
+  }, [])
+
+  // Check API health & fetch categories on mount
+  useEffect(() => {
+    fetch(`${API_URL}/`)
+      .then((res) => (res.ok ? res.json() : Promise.reject()))
+      .then((data) => {
+        setApiOnline(true)
+        setGeminiReady(Boolean(data.gemini_configured))
+        if (data.database_items) setDatabaseCount(data.database_items)
+      })
+      .catch(() => setApiOnline(false))
+
     fetch(`${API_URL}/categories`)
       .then((res) => (res.ok ? res.json() : Promise.reject()))
       .then((data) => {
-        if (Array.isArray(data) && data.length > 0) {
-          setCategories(data)
-          if (!category) setCategory(data[0])
-        }
+        if (Array.isArray(data) && data.length > 0) setCategories(data)
       })
-      .catch(() => {
-        console.warn('Using fallback categories list.')
-      })
+      .catch(() => {})
   }, [])
 
-  // Stepper handlers for portion (+ / - 25g)
+  // Debounced food autocomplete from /foods
+  useEffect(() => {
+    const q = foodName.trim()
+    if (!q || q.length < 2 || !apiOnline) return
+    const timer = setTimeout(() => {
+      fetch(`${API_URL}/foods?q=${encodeURIComponent(q)}`)
+        .then((res) => (res.ok ? res.json() : []))
+        .then((items) => {
+          if (Array.isArray(items)) setSuggestions(items)
+        })
+        .catch(() => setSuggestions([]))
+    }, 200)
+    return () => clearTimeout(timer)
+  }, [foodName, apiOnline])
+
+  // Sync a day's log to state + Firestore synchronously via logsRef
+  const persistDayLog = useCallback(
+    async (dateKey, updater) => {
+      const current = logsRef.current[dateKey] || {
+        items: [],
+        waterMl: 0,
+        weightKg: null,
+        coachFeedback: null,
+      }
+      const updatedDay = updater(current)
+      const nextMap = { ...logsRef.current, [dateKey]: updatedDay }
+      logsRef.current = nextMap
+      setLogsByDate(nextMap)
+
+      if (user && db) {
+        try {
+          setSyncError('')
+          await setDoc(
+            doc(db, 'users', user.uid, 'dailyLogs', dateKey),
+            {
+              date: dateKey,
+              items: updatedDay.items || [],
+              totals: computeTotals(updatedDay.items || []),
+              waterMl: updatedDay.waterMl || 0,
+              ...(updatedDay.weightKg ? { weightKg: Number(updatedDay.weightKg) } : {}),
+              coachFeedback: updatedDay.coachFeedback || null,
+              updatedAt: serverTimestamp(),
+            },
+            { merge: true }
+          )
+        } catch (err) {
+          console.warn('Failed to sync daily log:', err.message)
+          setSyncError(err.message || 'Failed to save log to Firestore.')
+        }
+      }
+    },
+    [user]
+  )
+
+  const handleSaveProfile = async (nextProfile) => {
+    const bmiData = calculateBMI(nextProfile.weightKg, nextProfile.heightCm)
+    const enriched = { ...nextProfile, ...bmiData }
+    setProfile(enriched)
+    if (user && db) {
+      try {
+        setSyncError('')
+        await setDoc(
+          doc(db, 'users', user.uid),
+          {
+            age: enriched.age,
+            gender: enriched.gender,
+            heightCm: enriched.heightCm,
+            weightKg: enriched.weightKg,
+            bmi: enriched.bmi,
+            bmiCategory: enriched.bmiCategory,
+            activityLevel: enriched.activityLevel,
+            goal: enriched.goal,
+            dietPreference: enriched.dietPreference,
+            allergies: enriched.allergies || '',
+            targets: enriched.targets,
+            updatedAt: serverTimestamp(),
+          },
+          { merge: true }
+        )
+      } catch (err) {
+        console.warn('Failed to save profile:', err.message)
+        setSyncError(err.message || 'Failed to save profile to Firestore.')
+      }
+    }
+  }
+
+  const handleSignOut = async () => {
+    if (!auth) return
+    await signOut(auth)
+    setLogsByDate({})
+    setFavorites([])
+    setProfile(DEFAULT_PROFILE)
+  }
+
   const stepPortion = (delta) => {
     setPortion((prev) => {
       const current = Number(prev) || 100
@@ -77,13 +340,13 @@ function App() {
     })
   }
 
-  // Single Meal Prediction
-  const analyzeSingleFood = async () => {
-    if (!foodName.trim()) {
+  const runPrediction = async (targetFood, targetCategory, targetPortion) => {
+    const cleanFood = targetFood.trim()
+    if (!cleanFood) {
       setError('Please enter a food name.')
       return
     }
-    const portionNum = Number(portion)
+    const portionNum = Number(targetPortion)
     if (!portionNum || portionNum <= 0 || portionNum > 5000) {
       setError('Portion size must be between 1g and 5000g.')
       return
@@ -91,137 +354,116 @@ function App() {
 
     setLoading(true)
     setError('')
-    setResults(null)
-    setWarning('')
+    setShowSuggestions(false)
 
     try {
       const response = await fetch(`${API_URL}/predict`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          food_name: foodName.trim(),
-          category: category,
-          portion_g: portionNum
-        })
+          food_name: cleanFood,
+          category: targetCategory,
+          portion_g: portionNum,
+        }),
       })
 
       const data = await response.json()
-      if (!response.ok) {
-        throw new Error(data.detail || 'Prediction request failed.')
-      }
+      if (!response.ok) throw new Error(data.detail || 'Prediction request failed.')
 
       setResults(data)
-      if (data.warning) {
-        setWarning(data.warning)
-      }
+      setIsSample(false)
     } catch (err) {
-      setError(err.message || 'Error connecting to DietAI Backend. Is FastAPI running on port 8000?')
+      setError(err.message || 'Unable to reach DietAI Backend on port 8000.')
     } finally {
       setLoading(false)
     }
   }
 
-  // Image Upload Handlers
+  const handleLookupSubmit = (e) => {
+    e.preventDefault()
+    runPrediction(foodName, category, portion)
+  }
+
+  const handleQuickTry = (preset) => {
+    setFoodName(preset.food)
+    if (categories.includes(preset.category)) setCategory(preset.category)
+    setPortion(String(preset.portion))
+    runPrediction(preset.food, preset.category, preset.portion)
+  }
+
   const handleFileSelect = (file) => {
     if (!file || !file.type.startsWith('image/')) {
-      setError('Please select a valid image file.')
+      setError('Please select a valid image file (PNG, JPG, WEBP).')
       return
     }
     setSelectedImage(file)
     setImagePreview(URL.createObjectURL(file))
     setError('')
-    setVisionNotice('')
   }
 
   const handleDrop = (e) => {
     e.preventDefault()
     setIsDragging(false)
-    if (e.dataTransfer.files && e.dataTransfer.files[0]) {
-      handleFileSelect(e.dataTransfer.files[0])
-    }
+    if (e.dataTransfer.files?.[0]) handleFileSelect(e.dataTransfer.files[0])
   }
 
   const analyzeImage = async () => {
     if (!selectedImage) {
-      setError('Please upload an image first.')
+      setError('Please upload a food image first.')
       return
     }
-
     setLoading(true)
     setError('')
-    setResults(null)
-    setWarning('')
-    setVisionNotice('')
 
     const formData = new FormData()
     formData.append('file', selectedImage)
 
     try {
-      const response = await fetch(`${API_URL}/analyze-image`, {
-        method: 'POST',
-        body: formData
-      })
-
+      const response = await fetch(`${API_URL}/analyze-image`, { method: 'POST', body: formData })
       const data = await response.json()
-      if (!response.ok) {
-        throw new Error(data.detail || 'Vision AI analysis failed.')
-      }
+      if (!response.ok) throw new Error(data.detail || 'Vision AI analysis failed.')
 
-      if (data.notice) {
-        setVisionNotice(data.notice)
-      }
-
-      // Populate Single Food fields
       setFoodName(data.food_name || 'Detected Dish')
-      if (data.category && categories.includes(data.category)) {
-        setCategory(data.category)
-      }
+      if (data.category && categories.includes(data.category)) setCategory(data.category)
       setPortion(String(data.portion_g || 150))
-      
+
       setResults({
-        food_item: data.food_name,
-        category: data.category,
-        portion_g: data.portion_g,
+        food_item: data.food_name || 'Detected Dish',
+        category: data.category || 'Miscellaneous Foods',
+        portion_g: data.portion_g || 150,
         source: 'Google Gemini Vision AI',
+        description: data.description || data.notice,
         predictions: data.predictions,
-        is_exact_match: true
       })
+      setIsSample(false)
     } catch (err) {
-      setError(err.message || 'Failed to analyze food image with Vision AI.')
+      setError(err.message || 'Failed to analyze food image.')
     } finally {
       setLoading(false)
     }
   }
 
-  // Natural Language Meal Analysis
-  const analyzeMealText = async () => {
+  const analyzeMealText = async (e) => {
+    e.preventDefault()
     if (!mealText.trim() || mealText.trim().length < 3) {
-      setError('Please enter a meal description (e.g. "2 boiled eggs and 1 slice toast").')
+      setError('Please describe your meal (e.g., "2 chapatis and 1 bowl dal").')
       return
     }
 
     setLoading(true)
     setError('')
-    setMealTextNotice('')
+    setMealSummary('')
 
     try {
       const response = await fetch(`${API_URL}/analyze-meal-text`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text: mealText.trim() })
+        body: JSON.stringify({ text: mealText.trim() }),
       })
-
       const data = await response.json()
-      if (!response.ok) {
-        throw new Error(data.detail || 'Meal text analysis failed.')
-      }
-
-      if (data.notice) {
-        setMealTextNotice(data.notice)
-      }
+      if (!response.ok) throw new Error(data.detail || 'Meal text analysis failed.')
 
       if (Array.isArray(data.items) && data.items.length > 0) {
-        // Add items to meal log
         const newItems = data.items.map((item, idx) => ({
           id: Date.now() + idx,
           food_item: item.food_name,
@@ -231,11 +473,27 @@ function App() {
             Calories_kcal: item.Calories_kcal,
             Protein_g: item.Protein_g,
             Carbs_g: item.Carbs_g,
-            Fat_g: item.Fat_g
-          }
+            Fat_g: item.Fat_g,
+          },
         }))
-        setMealLog((prev) => [...prev, ...newItems])
+        await persistDayLog(selectedDate, (day) => ({
+          ...day,
+          items: [...(day.items || []), ...newItems],
+        }))
       }
+
+      if (data.total_meal) {
+        setResults({
+          food_item: 'Full Meal Breakdown',
+          portion_g: data.items?.reduce((s, i) => s + (Number(i.portion_g) || 0), 0) || 250,
+          source: 'Gemini AI Prediction',
+          ai_reasoning: data.summary || data.notice,
+          predictions: data.total_meal,
+        })
+        setIsSample(false)
+      }
+
+      setMealSummary(data.summary || `Added ${data.items?.length || 0} items to Today's plate.`)
     } catch (err) {
       setError(err.message || 'Failed to analyze meal description.')
     } finally {
@@ -243,374 +501,516 @@ function App() {
     }
   }
 
-  // Add currently displayed result to meal log
-  const addToMealLog = () => {
-    if (!results || !results.predictions) return
+  const addToMealLog = async () => {
+    if (!results?.predictions) return
     const newItem = {
       id: Date.now(),
       food_item: results.food_item || foodName,
-      category: results.category || category,
       portion_g: Number(results.portion_g) || Number(portion),
-      predictions: { ...results.predictions }
+      ...(results.portion_label ? { portion_label: results.portion_label } : {}),
+      predictions: { ...results.predictions },
     }
-    setMealLog((prev) => [...prev, newItem])
+    await persistDayLog(selectedDate, (day) => ({
+      ...day,
+      items: [...(day.items || []), newItem],
+    }))
+    setJustAdded(true)
+    setTimeout(() => setJustAdded(false), 1600)
+  }
+
+  const isCurrentFavorite = favorites.some(
+    (f) => f.food_item.toLowerCase() === (results?.food_item || '').toLowerCase()
+  )
+
+  const handleSaveFavorite = async () => {
+    if (!results?.predictions || isCurrentFavorite) return
+    const favId = `fav_${Date.now()}`
+    const favObj = {
+      id: favId,
+      food_item: results.food_item || foodName,
+      category: results.category || category || 'Miscellaneous Foods',
+      portion_g: Number(results.portion_g) || Number(portion) || 100,
+      ...(results.portion_label ? { portion_label: results.portion_label } : {}),
+      predictions: { ...results.predictions },
+    }
+    setFavorites((prev) => [...prev, favObj])
+
+    if (user && db) {
+      try {
+        await setDoc(doc(db, 'users', user.uid, 'favorites', favId), {
+          food_item: favObj.food_item,
+          category: favObj.category,
+          portion_g: favObj.portion_g,
+          ...(favObj.portion_label ? { portion_label: favObj.portion_label } : {}),
+          predictions: favObj.predictions,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        })
+      } catch (err) {
+        console.warn('Failed to save favorite:', err.message)
+      }
+    }
+  }
+
+  const handleLogFavorite = async (fav) => {
+    const newItem = {
+      id: Date.now(),
+      food_item: fav.food_item,
+      portion_g: fav.portion_g || 100,
+      ...(fav.portion_label ? { portion_label: fav.portion_label } : {}),
+      predictions: { ...fav.predictions },
+    }
+    await persistDayLog(selectedDate, (day) => ({
+      ...day,
+      items: [...(day.items || []), newItem],
+    }))
+  }
+
+  const handleRemoveFavorite = async (favId) => {
+    setFavorites((prev) => prev.filter((f) => f.id !== favId))
+    if (user && db) {
+      try {
+        await deleteDoc(doc(db, 'users', user.uid, 'favorites', favId))
+      } catch (err) {
+        console.warn('Failed to remove favorite:', err.message)
+      }
+    }
   }
 
   const removeFromMealLog = (id) => {
-    setMealLog((prev) => prev.filter((item) => item.id !== id))
+    persistDayLog(selectedDate, (day) => ({
+      ...day,
+      items: (day.items || []).filter((item) => item.id !== id),
+    }))
   }
 
   const clearMealLog = () => {
-    setMealLog([])
+    persistDayLog(selectedDate, (day) => ({ ...day, items: [] }))
   }
 
-  // Calculate Aggregated Totals
-  const mealTotals = mealLog.reduce(
-    (acc, item) => ({
-      calories: acc.calories + (Number(item.predictions.Calories_kcal) || 0),
-      protein: acc.protein + (Number(item.predictions.Protein_g) || 0),
-      carbs: acc.carbs + (Number(item.predictions.Carbs_g) || 0),
-      fat: acc.fat + (Number(item.predictions.Fat_g) || 0)
-    }),
-    { calories: 0, protein: 0, carbs: 0, fat: 0 }
-  )
+  const handleChangeWater = (delta) => {
+    persistDayLog(selectedDate, (day) => ({
+      ...day,
+      waterMl: Math.max(0, Math.min(20000, (day.waterMl || 0) + delta)),
+    }))
+  }
+
+  const handleSaveWeight = async (newWeight) => {
+    await persistDayLog(selectedDate, (day) => ({ ...day, weightKg: newWeight }))
+    const updatedProfile = {
+      ...profile,
+      weightKg: Number(newWeight),
+      ...calculateBMI(newWeight, profile.heightCm),
+      targets: calculateTargets({ ...profile, weightKg: Number(newWeight) }),
+    }
+    await handleSaveProfile(updatedProfile)
+  }
+
+  const handleAskCoach = async () => {
+    setCoachLoading(true)
+    try {
+      const response = await fetch(`${API_URL}/coach-feedback`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          items: mealLog,
+          totals: mealTotals,
+          targets: profile.targets,
+          diet_preference: profile.dietPreference,
+          allergies: profile.allergies || '',
+          goal: profile.goal,
+        }),
+      })
+      const data = await response.json()
+      if (response.ok) {
+        await persistDayLog(selectedDate, (day) => ({ ...day, coachFeedback: data }))
+      }
+    } catch (err) {
+      console.warn('Coach feedback error:', err.message)
+    } finally {
+      setCoachLoading(false)
+    }
+  }
+
+  const handleSuggestMeals = async (mealContext, craving) => {
+    setSuggestLoading(true)
+    try {
+      const response = await fetch(`${API_URL}/suggest-meals`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          items: mealLog,
+          totals: mealTotals,
+          targets: profile.targets,
+          meal_context: mealContext,
+          craving: craving || '',
+          diet_preference: profile.dietPreference,
+          allergies: profile.allergies || '',
+          goal: profile.goal,
+        }),
+      })
+      const data = await response.json()
+      if (response.ok) {
+        setMealSuggestions(data)
+      }
+    } catch (err) {
+      console.warn('Suggest meals error:', err.message)
+    } finally {
+      setSuggestLoading(false)
+    }
+  }
+
+  const handleLogSuggestedMeal = async (meal) => {
+    const newItem = {
+      id: Date.now(),
+      food_item: meal.food_name,
+      portion_g: Number(meal.portion_g) || 200,
+      predictions: {
+        Calories_kcal: meal.Calories_kcal,
+        Protein_g: meal.Protein_g,
+        Carbs_g: meal.Carbs_g,
+        Fat_g: meal.Fat_g,
+      },
+    }
+    await persistDayLog(selectedDate, (day) => ({
+      ...day,
+      items: [...(day.items || []), newItem],
+    }))
+  }
+
+  const weeklyHistory = useMemo(() => {
+    return getLast7DateKeys().map((d) => {
+      const dayItems = logsByDate[d.key]?.items || []
+      const dayTotals = computeTotals(dayItems)
+      return { ...d, calories: dayTotals.calories }
+    })
+  }, [logsByDate])
+
+  const jumpToVision = () => {
+    setActiveTab('vision')
+    document.getElementById('analyzer')?.scrollIntoView({ behavior: 'smooth' })
+  }
 
   return (
-    <div className="app-wrapper">
-      <div className="app-container">
-        {/* Header */}
-        <header className="app-header">
-          <div>
-            <h1 className="brand-title">🥗 DietAI</h1>
-            <div style={{ color: 'var(--text-muted)', fontSize: '13px', marginTop: '4px' }}>
-              ICMR-IFCT 2017 Nutrition Database &amp; AI Vision Predictor
-            </div>
-          </div>
-          <span className="brand-badge">v2.0 • Active</span>
-        </header>
+    <>
+      <Navbar
+        apiOnline={apiOnline}
+        geminiReady={geminiReady}
+        user={user}
+        dailyCalorieTarget={profile.targets?.calories}
+        onOpenAuth={() => setAuthModalOpen(true)}
+        onOpenProfile={() => setProfileModalOpen(true)}
+        onSignOut={handleSignOut}
+      />
 
-        {/* Feature Navigation Tabs */}
-        <nav className="tabs-container">
-          <button
-            className={`tab-btn ${activeTab === 'single' ? 'active' : ''}`}
-            onClick={() => setActiveTab('single')}
-          >
-            🔍 Food Lookup
-          </button>
-          <button
-            className={`tab-btn ${activeTab === 'vision' ? 'active' : ''}`}
-            onClick={() => setActiveTab('vision')}
-          >
-            📷 Vision AI Scanner
-          </button>
-          <button
-            className={`tab-btn ${activeTab === 'meal' ? 'active' : ''}`}
-            onClick={() => setActiveTab('meal')}
-          >
-            💬 Describe Meal (AI)
-          </button>
-        </nav>
+      <main>
+        <Hero databaseCount={databaseCount} onScanMealClick={jumpToVision} />
 
-        {/* TAB 1: Single Food Calculator */}
-        {activeTab === 'single' && (
-          <div className="card">
-            <div className="form-group">
-              <label className="form-label">Food Item Name</label>
-              <input
-                className="text-input"
-                type="text"
-                placeholder="e.g. Bajra, Apple, Ragi, Quinoa, Rice flakes"
-                value={foodName}
-                onChange={(e) => setFoodName(e.target.value)}
-                onKeyDown={(e) => e.key === 'Enter' && analyzeSingleFood()}
-              />
-            </div>
+        {/* THE NUTRITION STUDIO */}
+        <section id="analyzer" className="studio-section">
+          <div className="container">
+            <p className="section-eyebrow">THE NUTRITION STUDIO</p>
+            <h2 className="section-heading">Look up, scan, or simply describe.</h2>
 
-            <div className="form-group">
-              <label className="form-label">Food Category</label>
-              <select
-                className="select-input"
-                value={category}
-                onChange={(e) => setCategory(e.target.value)}
-              >
-                {categories.map((cat) => (
-                  <option key={cat} value={cat}>
-                    {cat}
-                  </option>
-                ))}
-              </select>
-            </div>
+            <div className="studio-grid">
+              <div>
+                <div className="card">
+                  <div className="segmented-tabs" role="tablist" aria-label="Analysis modes">
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={activeTab === 'single'}
+                      className={`segmented-tab ${activeTab === 'single' ? 'active' : ''}`}
+                      onClick={() => { setActiveTab('single'); setError('') }}
+                    >
+                      Food Lookup
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={activeTab === 'vision'}
+                      className={`segmented-tab ${activeTab === 'vision' ? 'active' : ''}`}
+                      onClick={() => { setActiveTab('vision'); setError('') }}
+                    >
+                      Vision Scan
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={activeTab === 'meal'}
+                      className={`segmented-tab ${activeTab === 'meal' ? 'active' : ''}`}
+                      onClick={() => { setActiveTab('meal'); setError('') }}
+                    >
+                      Describe Meal
+                    </button>
+                  </div>
 
-            <div className="form-group">
-              <label className="form-label">Portion Size (grams)</label>
-              <div className="stepper-container">
-                <input
-                  className="stepper-input"
-                  type="number"
-                  min="1"
-                  max="5000"
-                  value={portion}
-                  onChange={(e) => setPortion(e.target.value)}
-                  onKeyDown={(e) => e.key === 'Enter' && analyzeSingleFood()}
-                />
-                <div className="stepper-controls">
-                  <button className="stepper-btn" onClick={() => stepPortion(-25)} title="-25g">
-                    −
-                  </button>
-                  <button className="stepper-btn" onClick={() => stepPortion(25)} title="+25g">
-                    +
-                  </button>
-                </div>
-              </div>
-            </div>
+                  {error && (
+                    <div className="error-banner" role="alert">
+                      {error}
+                    </div>
+                  )}
 
-            <button className="btn-primary" onClick={analyzeSingleFood} disabled={loading}>
-              {loading ? 'Calculating Nutritional Macros...' : 'Analyze Food & Calculate Macros'}
-            </button>
-          </div>
-        )}
+                  {activeTab === 'single' && (
+                    <form onSubmit={handleLookupSubmit}>
+                      <div className="field-group">
+                        <label htmlFor="food-search" className="field-label">
+                          Search a food
+                        </label>
+                        <input
+                          id="food-search"
+                          type="text"
+                          className="input-control"
+                          placeholder="e.g., Bajra, Apple, Butter Chicken..."
+                          value={foodName}
+                          onChange={(e) => {
+                            const val = e.target.value
+                            setFoodName(val)
+                            if (val.trim().length < 2) setSuggestions([])
+                            setShowSuggestions(true)
+                          }}
+                          onFocus={() => setShowSuggestions(true)}
+                          onBlur={() => setTimeout(() => setShowSuggestions(false), 160)}
+                          autoComplete="off"
+                        />
+                        {showSuggestions && suggestions.length > 0 && (
+                          <ul className="autocomplete-list" role="listbox">
+                            {suggestions.map((item) => (
+                              <li key={item}>
+                                <button
+                                  type="button"
+                                  className="autocomplete-item"
+                                  onMouseDown={() => {
+                                    setFoodName(item)
+                                    setShowSuggestions(false)
+                                  }}
+                                >
+                                  {item}
+                                </button>
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                      </div>
 
-        {/* TAB 2: Vision AI Scanner */}
-        {activeTab === 'vision' && (
-          <div className="card">
-            <input
-              type="file"
-              ref={fileInputRef}
-              accept="image/*"
-              style={{ display: 'none' }}
-              onChange={(e) => e.target.files && handleFileSelect(e.target.files[0])}
-            />
+                      <div className="two-col-row">
+                        <div>
+                          <label htmlFor="food-category" className="field-label">
+                            Category
+                          </label>
+                          <select
+                            id="food-category"
+                            className="select-control"
+                            value={category}
+                            onChange={(e) => setCategory(e.target.value)}
+                          >
+                            {categories.map((cat) => (
+                              <option key={cat} value={cat}>
+                                {cat}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
 
-            {!imagePreview ? (
-              <div
-                className={`dropzone ${isDragging ? 'dragover' : ''}`}
-                onDragOver={(e) => {
-                  e.preventDefault()
-                  setIsDragging(true)
-                }}
-                onDragLeave={() => setIsDragging(false)}
-                onDrop={handleDrop}
-                onClick={() => fileInputRef.current && fileInputRef.current.click()}
-              >
-                <div className="dropzone-icon">☁️</div>
-                <div className="dropzone-title">Drag &amp; drop meal photo here, or click to browse</div>
-                <div className="dropzone-hint">Supports JPEG, PNG, WebP up to 20MB • Powered by Gemini Vision</div>
-                <button
-                  type="button"
-                  className="btn-secondary"
-                  onClick={(e) => {
-                    e.stopPropagation()
-                    fileInputRef.current && fileInputRef.current.click()
-                  }}
-                >
-                  Browse Files
-                </button>
-              </div>
-            ) : (
-              <div className="preview-container">
-                <img src={imagePreview} alt="Meal preview" className="preview-image" />
-                <div style={{ display: 'flex', gap: '10px' }}>
-                  <button
-                    className="btn-secondary"
-                    onClick={() => {
-                      setSelectedImage(null)
-                      setImagePreview(null)
-                    }}
-                  >
-                    Change Image
-                  </button>
-                  <button className="btn-primary" onClick={analyzeImage} disabled={loading}>
-                    {loading ? 'Scanning with Vision AI...' : 'Scan Meal with Vision AI'}
-                  </button>
-                </div>
-              </div>
-            )}
+                        <div>
+                          <label htmlFor="food-portion" className="field-label">
+                            Portion (g)
+                          </label>
+                          <div className="portion-stepper">
+                            <button
+                              type="button"
+                              className="stepper-btn"
+                              onClick={() => stepPortion(-25)}
+                              aria-label="Decrease portion by 25 grams"
+                            >
+                              &minus;
+                            </button>
+                            <input
+                              id="food-portion"
+                              type="number"
+                              min="1"
+                              max="5000"
+                              className="stepper-input"
+                              value={portion}
+                              onChange={(e) => setPortion(e.target.value)}
+                            />
+                            <button
+                              type="button"
+                              className="stepper-btn"
+                              onClick={() => stepPortion(25)}
+                              aria-label="Increase portion by 25 grams"
+                            >
+                              +
+                            </button>
+                          </div>
+                        </div>
+                      </div>
 
-            {visionNotice && (
-              <div className="alert-box alert-warning">
-                <span>ℹ️</span>
-                <span>{visionNotice}</span>
-              </div>
-            )}
-          </div>
-        )}
+                      <div className="field-group" style={{ marginBottom: 0 }}>
+                        <span className="field-label">Quick try</span>
+                        <div className="quick-try-row">
+                          {QUICK_TRY_PRESETS.map((preset) => {
+                            const isActive =
+                              foodName.trim().toLowerCase() === preset.food.toLowerCase()
+                            return (
+                              <button
+                                key={preset.label}
+                                type="button"
+                                className={`quick-chip ${isActive ? 'active' : ''}`}
+                                onClick={() => handleQuickTry(preset)}
+                              >
+                                {preset.label}
+                              </button>
+                            )
+                          })}
+                        </div>
+                      </div>
 
-        {/* TAB 3: Natural Language Meal Description */}
-        {activeTab === 'meal' && (
-          <div className="card">
-            <div className="form-group">
-              <label className="form-label">Describe Your Meal</label>
-              <textarea
-                className="text-input"
-                rows="3"
-                placeholder="e.g. 2 whole wheat rotis with 1 bowl of yellow dal tadka, cucumber tomato salad, and 1 glass buttermilk"
-                value={mealText}
-                onChange={(e) => setMealText(e.target.value)}
-              />
-            </div>
-            <button className="btn-primary" onClick={analyzeMealText} disabled={loading}>
-              {loading ? 'Parsing Meal with AI...' : 'Decompose & Add Meal to Log'}
-            </button>
-
-            {mealTextNotice && (
-              <div className="alert-box alert-warning">
-                <span>ℹ️</span>
-                <span>{mealTextNotice}</span>
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* Errors */}
-        {error && (
-          <div className="alert-box alert-error">
-            <span>⚠️</span>
-            <span>{error}</span>
-          </div>
-        )}
-
-        {/* Warning Banner (e.g. Unseen food fallback) */}
-        {warning && (
-          <div className="alert-box alert-warning">
-            <span>⚠️</span>
-            <span>{warning}</span>
-          </div>
-        )}
-
-        {/* Results Card */}
-        {results && results.predictions && (
-          <div className="card" style={{ marginTop: '20px' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <div className="alert-box alert-success" style={{ margin: 0, flex: 1 }}>
-                <span>✅</span>
-                <span>
-                  <strong>{results.food_item}</strong> ({results.portion_g}g) &bull;{' '}
-                  <span style={{ opacity: 0.85 }}>{results.category}</span>
-                </span>
-              </div>
-              <button
-                className="btn-secondary"
-                style={{ marginLeft: '12px', whiteSpace: 'nowrap' }}
-                onClick={addToMealLog}
-              >
-                + Add to Meal Log
-              </button>
-            </div>
-
-            <div className="macro-grid">
-              <div className="macro-card calories">
-                <div className="macro-header">🔥 Calories</div>
-                <div className="macro-amount">
-                  {results.predictions.Calories_kcal} <span className="macro-unit">kcal</span>
-                </div>
-              </div>
-
-              <div className="macro-card protein">
-                <div className="macro-header">🥩 Protein</div>
-                <div className="macro-amount">
-                  {results.predictions.Protein_g} <span className="macro-unit">g</span>
-                </div>
-              </div>
-
-              <div className="macro-card carbs">
-                <div className="macro-header">🍞 Carbohydrates</div>
-                <div className="macro-amount">
-                  {results.predictions.Carbs_g} <span className="macro-unit">g</span>
-                </div>
-              </div>
-
-              <div className="macro-card fat">
-                <div className="macro-header">🥑 Healthy Fats</div>
-                <div className="macro-amount">
-                  {results.predictions.Fat_g} <span className="macro-unit">g</span>
-                </div>
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* Meal Log & Aggregate Totals (Issue #26) */}
-        {mealLog.length > 0 && (
-          <div className="card">
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <h2 style={{ fontSize: '18px', margin: 0 }}>📋 Daily Meal Log ({mealLog.length} items)</h2>
-              <button className="btn-secondary" onClick={clearMealLog}>
-                Clear Log
-              </button>
-            </div>
-
-            <table className="meal-log-table">
-              <thead>
-                <tr>
-                  <th>Food</th>
-                  <th>Portion</th>
-                  <th>Calories</th>
-                  <th>Protein</th>
-                  <th>Carbs</th>
-                  <th>Fat</th>
-                  <th></th>
-                </tr>
-              </thead>
-              <tbody>
-                {mealLog.map((item) => (
-                  <tr key={item.id}>
-                    <td><strong>{item.food_item}</strong></td>
-                    <td>{item.portion_g}g</td>
-                    <td>{item.predictions.Calories_kcal} kcal</td>
-                    <td>{item.predictions.Protein_g}g</td>
-                    <td>{item.predictions.Carbs_g}g</td>
-                    <td>{item.predictions.Fat_g}g</td>
-                    <td>
-                      <button
-                        className="delete-row-btn"
-                        onClick={() => removeFromMealLog(item.id)}
-                        title="Remove item"
-                      >
-                        ✕
+                      <button type="submit" className="btn-primary btn-full" disabled={loading}>
+                        {loading ? 'Analyzing...' : 'Analyze nutrition'}
                       </button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+                    </form>
+                  )}
 
-            {/* Aggregated Totals Banner */}
-            <div className="meal-totals-card">
-              <h3 className="totals-title">📊 Total Meal Nutritional Summary</h3>
-              <div className="macro-grid" style={{ marginTop: 0 }}>
-                <div className="macro-card calories">
-                  <div className="macro-header">Total Energy</div>
-                  <div className="macro-amount">
-                    {Math.round(mealTotals.calories * 10) / 10} <span className="macro-unit">kcal</span>
-                  </div>
+                  {activeTab === 'vision' && (
+                    <div>
+                      <div
+                        className={`dropzone ${isDragging ? 'dragging' : ''}`}
+                        onDragOver={(e) => { e.preventDefault(); setIsDragging(true) }}
+                        onDragLeave={() => setIsDragging(false)}
+                        onDrop={handleDrop}
+                        onClick={() => fileInputRef.current?.click()}
+                        role="button"
+                        tabIndex={0}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault()
+                            fileInputRef.current?.click()
+                          }
+                        }}
+                      >
+                        <input
+                          ref={fileInputRef}
+                          type="file"
+                          accept="image/*"
+                          className="sr-only"
+                          onChange={(e) => handleFileSelect(e.target.files?.[0])}
+                        />
+                        {imagePreview ? (
+                          <img
+                            src={imagePreview}
+                            alt="Selected food preview"
+                            className="dropzone-preview"
+                          />
+                        ) : (
+                          <>
+                            <p className="dropzone-title">
+                              Drop a meal photo here, or click to browse
+                            </p>
+                            <p className="dropzone-sub">
+                              Supports JPG, PNG, WEBP &middot; Powered by Gemini Vision
+                            </p>
+                          </>
+                        )}
+                      </div>
+
+                      <button
+                        type="button"
+                        className="btn-primary btn-full"
+                        onClick={analyzeImage}
+                        disabled={loading || !selectedImage}
+                      >
+                        {loading ? 'Scanning photo...' : 'Scan Meal Photo'}
+                      </button>
+                    </div>
+                  )}
+
+                  {activeTab === 'meal' && (
+                    <form onSubmit={analyzeMealText}>
+                      <div className="field-group">
+                        <label htmlFor="meal-description" className="field-label">
+                          Describe everything you ate
+                        </label>
+                        <textarea
+                          id="meal-description"
+                          className="textarea-control"
+                          placeholder="e.g., 2 chapatis, 1 bowl dal tadka, and 100g curd"
+                          value={mealText}
+                          onChange={(e) => setMealText(e.target.value)}
+                        />
+                      </div>
+
+                      {mealSummary && <div className="reasoning-box info">{mealSummary}</div>}
+
+                      <button type="submit" className="btn-primary btn-full" disabled={loading}>
+                        {loading ? 'Parsing meal...' : 'Analyze & Add to Plate'}
+                      </button>
+                    </form>
+                  )}
                 </div>
 
-                <div className="macro-card protein">
-                  <div className="macro-header">Total Protein</div>
-                  <div className="macro-amount">
-                    {Math.round(mealTotals.protein * 10) / 10} <span className="macro-unit">g</span>
-                  </div>
-                </div>
-
-                <div className="macro-card carbs">
-                  <div className="macro-header">Total Carbs</div>
-                  <div className="macro-amount">
-                    {Math.round(mealTotals.carbs * 10) / 10} <span className="macro-unit">g</span>
-                  </div>
-                </div>
-
-                <div className="macro-card fat">
-                  <div className="macro-header">Total Fat</div>
-                  <div className="macro-amount">
-                    {Math.round(mealTotals.fat * 10) / 10} <span className="macro-unit">g</span>
-                  </div>
-                </div>
+                {isSample && (
+                  <p className="studio-footnote">Sample values shown for layout purposes.</p>
+                )}
               </div>
+
+              <ResultsPanel
+                result={results}
+                isSample={isSample}
+                onAddToLog={addToMealLog}
+                onSaveFavorite={handleSaveFavorite}
+                isFavorite={isCurrentFavorite}
+                justAdded={justAdded}
+              />
             </div>
           </div>
-        )}
-      </div>
-    </div>
+        </section>
+
+        <MealLog
+          mealLog={mealLog}
+          totals={mealTotals}
+          targets={profile.targets}
+          selectedDate={selectedDate}
+          todayKey={todayKey}
+          onChangeDate={setSelectedDate}
+          onRemove={removeFromMealLog}
+          onClear={clearMealLog}
+          favorites={favorites}
+          onLogFavorite={handleLogFavorite}
+          onRemoveFavorite={handleRemoveFavorite}
+          waterMl={currentDayData.waterMl || 0}
+          onChangeWater={handleChangeWater}
+          weightKg={currentDayData.weightKg}
+          onSaveWeight={handleSaveWeight}
+          coachData={currentDayData.coachFeedback}
+          coachLoading={coachLoading}
+          onAskCoach={handleAskCoach}
+          mealSuggestions={mealSuggestions}
+          suggestLoading={suggestLoading}
+          onSuggestMeals={handleSuggestMeals}
+          onLogSuggestedMeal={handleLogSuggestedMeal}
+          weeklyHistory={weeklyHistory}
+          user={user}
+          profile={profile}
+          syncError={syncError}
+          onOpenAuth={() => setAuthModalOpen(true)}
+          onOpenProfile={() => setProfileModalOpen(true)}
+        />
+
+        <HowItWorks />
+      </main>
+
+      <Footer />
+
+      <AuthModal isOpen={authModalOpen} onClose={() => setAuthModalOpen(false)} />
+      <ProfileModal
+        key={profileModalOpen ? 'open' : 'closed'}
+        isOpen={profileModalOpen}
+        onClose={() => setProfileModalOpen(false)}
+        profile={profile}
+        onSave={handleSaveProfile}
+      />
+    </>
   )
 }
 

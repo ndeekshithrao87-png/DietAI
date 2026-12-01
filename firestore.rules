@@ -1,0 +1,191 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Assumed Data Model
+    // ===============================================================
+    //
+    // This security rules file assumes the following data structures:
+    //
+    // 1. Collection: users
+    //    Document ID: {userId} (matches Firebase Auth UID)
+    //    Fields:
+    //      - targets: map (optional, max 20 keys) - user daily nutrition targets
+    //      - weightKg: number (optional, > 0 and < 500) - user weight in kg
+    //      - heightCm: number (optional, > 0 and < 300) - user height in cm
+    //      - age: number (optional, > 0 and < 130) - user age in years
+    //      - createdAt: timestamp (optional, immutable if set)
+    //      - updatedAt: timestamp (optional)
+    //
+    // 2. Collection: users/{userId}/dailyLogs
+    //    Document ID: {dateKey} (YYYY-MM-DD format)
+    //    Fields:
+    //      - items: list (required, max 100 items) - logged meal items
+    //      - waterMl: number (optional, >= 0 and <= 20000) - water intake in ml
+    //      - createdAt: timestamp (optional, immutable if set)
+    //      - updatedAt: timestamp (optional)
+    //
+    // 3. Collection: users/{userId}/favorites
+    //    Document ID: {favId}
+    //    Fields:
+    //      - food_item: string (required, 1..150 chars) - favorite food name
+    //      - predictions: map (required, max 30 keys) - nutrition predictions map
+    //      - createdAt: timestamp (optional, immutable if set)
+    //      - updatedAt: timestamp (optional)
+    //
+    // ===============================================================
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    // Check if the user is authenticated
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    // Check if the authenticated user owns the resource path
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    // Validate that the document contains only the allowed fields
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    // Validate that required fields exist on the document
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    // Ensure specified immutable fields are not modified on update
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    // Validate YYYY-MM-DD dateKey format
+    function isValidDateKey(dateKey) {
+      return dateKey.matches('^\\d{4}-\\d{2}-\\d{2}$');
+    }
+
+    // Validate a non-empty string within length bounds
+    function isValidString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    // Validate an optional number within an exclusive range: (minVal, maxVal)
+    function isValidOptionalNumberExclusive(data, field, minVal, maxVal) {
+      return !(field in data) ||
+        (data[field] is number && data[field] > minVal && data[field] < maxVal);
+    }
+
+    // Validate an optional number within an inclusive range: [minVal, maxVal]
+    function isValidOptionalNumberInclusive(data, field, minVal, maxVal) {
+      return !(field in data) ||
+        (data[field] is number && data[field] >= minVal && data[field] <= maxVal);
+    }
+
+    // Validate an optional timestamp field
+    function isValidOptionalTimestamp(data, field) {
+      return !(field in data) || data[field] is timestamp;
+    }
+
+    // ===============================================================
+    // Domain Validators (Called in BOTH create and update)
+    // ===============================================================
+
+    function isValidUserProfile(data) {
+      return hasOnlyAllowedFields([
+               'targets', 'weightKg', 'heightCm', 'age', 'gender',
+               'activityLevel', 'goal', 'dietPreference', 'allergies',
+               'bmi', 'bmiCategory', 'createdAt', 'updatedAt'
+             ]) &&
+             (!('targets' in data) || (data.targets is map && data.targets.keys().size() <= 20)) &&
+             isValidOptionalNumberExclusive(data, 'weightKg', 0, 500) &&
+             isValidOptionalNumberExclusive(data, 'heightCm', 0, 300) &&
+             isValidOptionalNumberExclusive(data, 'age', 0, 130) &&
+             isValidOptionalNumberExclusive(data, 'bmi', 0, 150) &&
+             (!('bmiCategory' in data) || isValidString(data.bmiCategory, 1, 30)) &&
+             (!('gender' in data) || isValidString(data.gender, 1, 20)) &&
+             (!('activityLevel' in data) || isValidString(data.activityLevel, 1, 30)) &&
+             (!('goal' in data) || isValidString(data.goal, 1, 30)) &&
+             (!('dietPreference' in data) || isValidString(data.dietPreference, 1, 40)) &&
+             (!('allergies' in data) || (data.allergies is string && data.allergies.size() <= 200)) &&
+             isValidOptionalTimestamp(data, 'createdAt') &&
+             isValidOptionalTimestamp(data, 'updatedAt');
+    }
+
+    function isValidDailyLog(data) {
+      return hasOnlyAllowedFields([
+               'date', 'items', 'totals', 'waterMl', 'weightKg', 'coachFeedback', 'createdAt', 'updatedAt'
+             ]) &&
+             hasRequiredFields(['items']) &&
+             data.items is list &&
+             data.items.size() <= 100 &&
+             (!('date' in data) || isValidString(data.date, 8, 20)) &&
+             (!('totals' in data) || (data.totals is map && data.totals.keys().size() <= 10)) &&
+             isValidOptionalNumberInclusive(data, 'waterMl', 0, 20000) &&
+             isValidOptionalNumberExclusive(data, 'weightKg', 0, 500) &&
+             (!('coachFeedback' in data) || data.coachFeedback == null || (data.coachFeedback is map && data.coachFeedback.keys().size() <= 15)) &&
+             isValidOptionalTimestamp(data, 'createdAt') &&
+             isValidOptionalTimestamp(data, 'updatedAt');
+    }
+
+    function isValidFavorite(data) {
+      return hasOnlyAllowedFields([
+               'food_item', 'category', 'portion_g', 'portion_label', 'predictions', 'createdAt', 'updatedAt'
+             ]) &&
+             hasRequiredFields(['food_item', 'predictions']) &&
+             isValidString(data.food_item, 1, 150) &&
+             (!('category' in data) || isValidString(data.category, 1, 100)) &&
+             isValidOptionalNumberExclusive(data, 'portion_g', 0, 10000) &&
+             (!('portion_label' in data) || data.portion_label == null || isValidString(data.portion_label, 1, 60)) &&
+             data.predictions is map &&
+             data.predictions.keys().size() <= 30 &&
+             isValidOptionalTimestamp(data, 'createdAt') &&
+             isValidOptionalTimestamp(data, 'updatedAt');
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    match /users/{userId} {
+      allow read: if isOwner(userId);
+      allow create: if isOwner(userId) && isValidUserProfile(request.resource.data);
+      allow update: if isOwner(userId) &&
+                       isValidUserProfile(request.resource.data) &&
+                       (!('createdAt' in resource.data) || areImmutableFieldsUnchanged(['createdAt']));
+      allow delete: if isOwner(userId);
+
+      match /dailyLogs/{dateKey} {
+        allow get: if isOwner(userId) && isValidDateKey(dateKey);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+                         isValidDateKey(dateKey) &&
+                         isValidDailyLog(request.resource.data);
+        allow update: if isOwner(userId) &&
+                         isValidDateKey(dateKey) &&
+                         isValidDailyLog(request.resource.data) &&
+                         (!('createdAt' in resource.data) || areImmutableFieldsUnchanged(['createdAt']));
+        allow delete: if isOwner(userId) && isValidDateKey(dateKey);
+      }
+
+      match /favorites/{favId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidFavorite(request.resource.data);
+        allow update: if isOwner(userId) &&
+                         isValidFavorite(request.resource.data) &&
+                         (!('createdAt' in resource.data) || areImmutableFieldsUnchanged(['createdAt']));
+        allow delete: if isOwner(userId);
+      }
+    }
+
+    // Default deny all other paths
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

@@ -103,6 +103,24 @@ class MealTextRequest(BaseModel):
         description="Natural language description of meal (e.g., '2 chapatis and 1 bowl of dal')"
     )
 
+class CoachFeedbackRequest(BaseModel):
+    items: List[dict] = Field(default_factory=list)
+    totals: dict = Field(default_factory=dict)
+    targets: dict = Field(default_factory=dict)
+    diet_preference: str = Field(default="balanced", max_length=50)
+    allergies: str = Field(default="", max_length=200)
+    goal: str = Field(default="maintain", max_length=30)
+
+class SuggestMealsRequest(BaseModel):
+    items: List[dict] = Field(default_factory=list)
+    totals: dict = Field(default_factory=dict)
+    targets: dict = Field(default_factory=dict)
+    meal_context: str = Field(default="Next Meal", max_length=50)
+    craving: str = Field(default="", max_length=150)
+    diet_preference: str = Field(default="balanced", max_length=50)
+    allergies: str = Field(default="", max_length=200)
+    goal: str = Field(default="maintain", max_length=30)
+
 # 1. Health check endpoint
 @app.get("/")
 def home():
@@ -172,3 +190,35 @@ def analyze_meal_text(request: MealTextRequest):
     logger.info(f"Analyzing natural language meal text: '{clean_text}'")
     analysis = gemini_service.analyze_meal_description(clean_text)
     return analysis
+
+# 7. Personalized AI Nutrition Coach Endpoint
+@app.post("/coach-feedback")
+def coach_feedback(request: CoachFeedbackRequest):
+    if not gemini_service:
+        raise HTTPException(status_code=500, detail="Gemini service not initialized")
+    logger.info(f"Generating personalized coach feedback (goal={request.goal}, diet={request.diet_preference})")
+    return gemini_service.generate_coach_feedback(
+        items=request.items,
+        totals=request.totals,
+        targets=request.targets,
+        diet_preference=request.diet_preference,
+        allergies=request.allergies,
+        goal=request.goal,
+    )
+
+# 8. "What Should I Eat Next?" Meal Suggestion Endpoint
+@app.post("/suggest-meals")
+def suggest_meals(request: SuggestMealsRequest):
+    if not gemini_service:
+        raise HTTPException(status_code=500, detail="Gemini service not initialized")
+    logger.info(f"Suggesting next meals (context={request.meal_context}, diet={request.diet_preference})")
+    return gemini_service.suggest_next_meals(
+        items=request.items,
+        totals=request.totals,
+        targets=request.targets,
+        meal_context=request.meal_context,
+        craving=request.craving,
+        diet_preference=request.diet_preference,
+        allergies=request.allergies,
+        goal=request.goal,
+    )

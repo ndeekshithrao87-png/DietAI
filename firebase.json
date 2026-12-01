@@ -1,0 +1,18 @@
+{
+  "firestore": {
+    "rules": "firestore.rules",
+    "indexes": "firestore.indexes.json"
+  },
+  "auth": {
+    "providers": {
+      "emailPassword": true,
+      "googleSignIn": {
+        "oAuthBrandDisplayName": "DietAI",
+        "supportEmail": "mdrehan1841@gmail.com",
+        "authorizedRedirectUris": [
+          "https://dietai24.firebaseapp.com/__/auth/handler"
+        ]
+      }
+    }
+  }
+}

@@ -267,3 +267,213 @@ class GeminiService:
         except Exception as e:
             logger.error(f"Gemini AI nutrition prediction failed for '{food_name}': {e}", exc_info=True)
             return None
+
+    def generate_coach_feedback(
+        self,
+        items: list,
+        totals: dict,
+        targets: dict,
+        diet_preference: str = "balanced",
+        allergies: str = "",
+        goal: str = "maintain",
+    ) -> dict:
+        """Provides personalized AI nutrition coaching based on today's plate and user targets."""
+        cal_consumed = float(totals.get("calories", 0))
+        cal_target = max(1.0, float(targets.get("calories", 2000)))
+        pro_consumed = float(totals.get("protein", 0))
+        pro_target = max(1.0, float(targets.get("protein", 100)))
+        cal_diff = round(cal_target - cal_consumed)
+        pro_diff = round(pro_target - pro_consumed)
+
+        if not self.is_configured():
+            return {
+                "success": True,
+                "configured": False,
+                "headline": "Daily Balance Check (Offline Mode)",
+                "feedback": (
+                    f"You have logged {round(cal_consumed)} kcal out of your {round(cal_target)} kcal goal "
+                    f"and {round(pro_consumed)}g of {round(pro_target)}g protein."
+                ),
+                "suggestions": [
+                    f"{'Add ~' + str(pro_diff) + 'g protein with paneer, dal, or eggs.' if pro_diff > 10 else 'Protein intake is right on track!'}",
+                    f"{'You have ' + str(cal_diff) + ' kcal remaining today.' if cal_diff > 0 else 'You have reached your daily calorie target.'}",
+                ],
+                "score": min(100, max(40, round((min(cal_consumed, cal_target) / cal_target) * 100))),
+            }
+
+        item_names = ", ".join(
+            f"{i.get('food_item', 'Item')} ({i.get('portion_g', '?')}g)" for i in items[:15]
+        ) or "No foods logged yet"
+
+        prompt = f"""
+        You are DietAI Coach, a supportive Indian & global clinical nutritionist.
+        Analyze the user's intake today against their personalized targets.
+
+        User Goal: {goal} weight
+        Dietary Preference: {diet_preference}
+        Allergies / Avoid: {allergies or 'None'}
+
+        Today's Logged Foods: {item_names}
+        Consumed Today: {cal_consumed:.0f} kcal | {pro_consumed:.1f}g Protein | {totals.get('carbs', 0):.1f}g Carbs | {totals.get('fat', 0):.1f}g Fat
+        Personal Targets: {cal_target:.0f} kcal | {pro_target:.1f}g Protein | {targets.get('carbs', 220):.0f}g Carbs | {targets.get('fat', 65):.0f}g Fat
+
+        Return ONLY a JSON object with this exact structure (no markdown fences):
+        {{
+            "headline": "Short encouraging 4-7 word headline",
+            "feedback": "2 concise sentences evaluating today's macro balance and calorie pacing.",
+            "suggestions": [
+                "Specific food/meal suggestion 1 (strictly respecting {diet_preference} and avoiding {allergies or 'nothing'})",
+                "Specific food/meal suggestion 2"
+            ],
+            "score": 85
+        }}
+        """
+
+        try:
+            response = self._generate_content(contents=prompt)
+            raw_text = response.text.strip()
+            raw_text = re.sub(r"^```json\s*", "", raw_text)
+            raw_text = re.sub(r"^```\s*", "", raw_text)
+            raw_text = re.sub(r"\s*```$", "", raw_text).strip()
+            data = json.loads(raw_text)
+            data["success"] = True
+            data["configured"] = True
+            return data
+        except Exception as e:
+            logger.error(f"Gemini AI coach feedback failed: {e}", exc_info=True)
+            return {
+                "success": False,
+                "configured": True,
+                "headline": "Quick Macro Summary",
+                "feedback": (
+                    f"Logged {round(cal_consumed)} / {round(cal_target)} kcal and "
+                    f"{round(pro_consumed)} / {round(pro_target)}g protein today."
+                ),
+                "suggestions": [
+                    f"Remaining calories: {cal_diff} kcal. Remaining protein: {max(0, pro_diff)}g."
+                ],
+                "score": 75,
+            }
+
+    def suggest_next_meals(
+        self,
+        items: list,
+        totals: dict,
+        targets: dict,
+        meal_context: str = "Next Meal",
+        craving: str = "",
+        diet_preference: str = "balanced",
+        allergies: str = "",
+        goal: str = "maintain",
+    ) -> dict:
+        """Suggests specific next meals tailored to remaining calories/macros after meals already eaten."""
+        rem_cal = round(max(0.0, float(targets.get("calories", 2200)) - float(totals.get("calories", 0))))
+        rem_pro = round(max(0.0, float(targets.get("protein", 110)) - float(totals.get("protein", 0))), 1)
+        rem_carbs = round(max(0.0, float(targets.get("carbs", 275)) - float(totals.get("carbs", 0))), 1)
+        rem_fat = round(max(0.0, float(targets.get("fat", 73)) - float(totals.get("fat", 0))), 1)
+        remaining = {
+            "calories": rem_cal,
+            "protein": rem_pro,
+            "carbs": rem_carbs,
+            "fat": rem_fat,
+        }
+
+        fallback_meals = [
+            {
+                "food_name": "Roasted Paneer & Cucumber Salad" if diet_preference in ("vegetarian", "balanced", "eggetarian") else "Sprouts & Tofu Bowl",
+                "category": "Miscellaneous Foods",
+                "portion_g": 200,
+                "Calories_kcal": min(rem_cal or 220, 260),
+                "Protein_g": 18.0,
+                "Carbs_g": 14.0,
+                "Fat_g": 12.0,
+                "reason": "High-protein, light option that fits neatly into your remaining budget.",
+            },
+            {
+                "food_name": "Moong Dal Chilla (2 pcs) with Mint Chutney",
+                "category": "Grain Legumes",
+                "portion_g": 180,
+                "Calories_kcal": min(rem_cal or 250, 290),
+                "Protein_g": 15.0,
+                "Carbs_g": 38.0,
+                "Fat_g": 7.0,
+                "reason": "Balanced Indian meal with steady energy and plant protein.",
+            },
+        ]
+
+        if not self.is_configured():
+            return {
+                "success": True,
+                "configured": False,
+                "remaining": remaining,
+                "summary": f"You have {rem_cal} kcal and {rem_pro}g protein left today. Showing offline meal ideas.",
+                "meals": fallback_meals,
+            }
+
+        eaten_list = ", ".join(
+            f"{i.get('food_item', 'Item')} ({i.get('portion_g', '?')}g)" for i in items[:15]
+        ) or "Nothing logged yet"
+
+        over_budget_note = (
+            "The user has already met or exceeded their daily calorie target, so suggest 2-3 very light, low-calorie (~50-150 kcal), high-satiety or hydration-rich options."
+            if rem_cal < 150
+            else f"Stay within ~{rem_cal} kcal and prioritize hitting their remaining {rem_pro}g protein."
+        )
+
+        prompt = f"""
+        You are DietAI Meal Planner, an expert Indian & global nutritionist.
+        The user has finished some meals today and is asking what to eat next.
+
+        User Goal: {goal} weight
+        Dietary Preference: {diet_preference}
+        Allergies / Avoid: {allergies or 'None'}
+        Meal Slot Requested: {meal_context}
+        User Craving / Note: {craving or 'No specific craving'}
+
+        Already Eaten Today: {eaten_list}
+        Remaining Daily Budget: {rem_cal} kcal | {rem_pro}g Protein | {rem_carbs}g Carbs | {rem_fat}g Fat
+        Guidance: {over_budget_note}
+
+        Suggest 3 distinct, practical meal/snack options (include Indian & everyday options where appropriate) that:
+        1. Strictly respect "{diet_preference}" and avoid "{allergies or 'nothing'}".
+        2. Do NOT repeat foods already eaten today.
+        3. Match the requested "{meal_context}" and craving "{craving or 'balanced'}".
+
+        Return ONLY a JSON object with this exact structure (no markdown fences):
+        {{
+            "summary": "1-sentence summary of their remaining budget and strategy",
+            "meals": [
+                {{
+                    "food_name": "Specific dish name with portion (e.g., Paneer Bhurji + 2 Roti)",
+                    "category": "Miscellaneous Foods",
+                    "portion_g": 250,
+                    "Calories_kcal": 420.0,
+                    "Protein_g": 26.0,
+                    "Carbs_g": 42.0,
+                    "Fat_g": 16.0,
+                    "reason": "Brief 1-sentence reason why this fits their remaining macros"
+                }}
+            ]
+        }}
+        """
+
+        try:
+            response = self._generate_content(contents=prompt)
+            raw_text = response.text.strip()
+            raw_text = re.sub(r"^```json\s*", "", raw_text)
+            raw_text = re.sub(r"^```\s*", "", raw_text)
+            raw_text = re.sub(r"\s*```$", "", raw_text).strip()
+            data = json.loads(raw_text)
+            data["success"] = True
+            data["configured"] = True
+            data["remaining"] = remaining
+            return data
+        except Exception as e:
+            logger.error(f"Gemini AI meal suggestion failed: {e}", exc_info=True)
+            return {
+                "success": False,
+                "configured": True,
+                "remaining": remaining,
+                "summary": f"Remaining budget: {rem_cal} kcal, {rem_pro}g protein. Showing backup ideas.",
+                "meals": fallback_meals,
+            }
