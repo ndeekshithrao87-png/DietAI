@@ -163,7 +163,7 @@ def predict_macros(request: FoodRequest):
     )
     return result
 
-# 5. Gemini Vision Image Analysis Endpoint (Issues #8, #24, #27)
+# 5. Gemini Vision + RAG/CatBoost Grounded Image Analysis Endpoint
 @app.post("/analyze-image")
 async def analyze_image(file: UploadFile = File(...)):
     if not gemini_service:
@@ -178,9 +178,37 @@ async def analyze_image(file: UploadFile = File(...)):
     
     logger.info(f"Analyzing uploaded image: {file.filename} ({len(contents)} bytes)")
     analysis = gemini_service.analyze_food_image(contents, file.content_type)
+
+    # Ground the visually detected food in IFCT RAG + CatBoost MultiRMSE
+    if nutrition_engine and analysis.get("food_name"):
+        detected_name = str(analysis.get("food_name")).strip()
+        detected_cat = str(analysis.get("category") or "Miscellaneous Foods").strip()
+        try:
+            detected_portion = float(analysis.get("portion_g") or 150)
+            detected_portion = max(1.0, min(5000.0, detected_portion))
+        except (TypeError, ValueError):
+            detected_portion = 150.0
+
+        grounded = nutrition_engine.predict_macros(
+            food_name=detected_name,
+            category=detected_cat,
+            portion_g=detected_portion,
+        )
+        # Keep grounded predictions if IFCT RAG or CatBoost produced them
+        if grounded and ("IFCT" in grounded.get("source", "") or "CatBoost" in grounded.get("source", "")):
+            analysis["food_name"] = grounded["food_item"]
+            analysis["category"] = grounded["category"]
+            analysis["portion_g"] = grounded["portion_g"]
+            analysis["predictions"] = grounded["predictions"]
+            analysis["source"] = f"Gemini Vision + {grounded['source']}"
+            analysis["rag_matches"] = grounded.get("rag_matches", [])
+            analysis["warning"] = grounded.get("warning")
+        else:
+            analysis["source"] = "Google Gemini Vision AI"
+
     return analysis
 
-# 6. Natural Language Meal Description Endpoint (Issue #25)
+# 6. Natural Language Meal Description + RAG/CatBoost Grounded Endpoint
 @app.post("/analyze-meal-text")
 def analyze_meal_text(request: MealTextRequest):
     if not gemini_service:
@@ -189,6 +217,57 @@ def analyze_meal_text(request: MealTextRequest):
     clean_text = request.text.strip()
     logger.info(f"Analyzing natural language meal text: '{clean_text}'")
     analysis = gemini_service.analyze_meal_description(clean_text)
+
+    # Ground each parsed meal item through IFCT RAG + CatBoost MultiRMSE
+    if nutrition_engine and isinstance(analysis.get("items"), list) and analysis["items"]:
+        grounded_items = []
+        total_cal = total_pro = total_carbs = total_fat = 0.0
+        for item in analysis["items"]:
+            name = str(item.get("food_name") or "").strip()
+            cat = str(item.get("category") or "Miscellaneous Foods").strip()
+            try:
+                portion_g = max(1.0, min(5000.0, float(item.get("portion_g") or 100)))
+            except (TypeError, ValueError):
+                portion_g = 100.0
+
+            grounded = nutrition_engine.predict_macros(name, cat, portion_g) if name else None
+            if grounded and ("IFCT" in grounded.get("source", "") or "CatBoost" in grounded.get("source", "")):
+                preds = grounded["predictions"]
+                item_out = {
+                    "food_name": grounded["food_item"],
+                    "portion_g": grounded["portion_g"],
+                    "category": grounded["category"],
+                    "source": grounded["source"],
+                    "Calories_kcal": preds["Calories_kcal"],
+                    "Protein_g": preds["Protein_g"],
+                    "Carbs_g": preds["Carbs_g"],
+                    "Fat_g": preds["Fat_g"],
+                }
+            else:
+                item_out = {
+                    "food_name": name or "Meal Item",
+                    "portion_g": portion_g,
+                    "category": cat,
+                    "source": "Gemini AI",
+                    "Calories_kcal": float(item.get("Calories_kcal") or 0),
+                    "Protein_g": float(item.get("Protein_g") or 0),
+                    "Carbs_g": float(item.get("Carbs_g") or 0),
+                    "Fat_g": float(item.get("Fat_g") or 0),
+                }
+            total_cal += item_out["Calories_kcal"]
+            total_pro += item_out["Protein_g"]
+            total_carbs += item_out["Carbs_g"]
+            total_fat += item_out["Fat_g"]
+            grounded_items.append(item_out)
+
+        analysis["items"] = grounded_items
+        analysis["total_meal"] = {
+            "Calories_kcal": round(total_cal, 2),
+            "Protein_g": round(total_pro, 2),
+            "Carbs_g": round(total_carbs, 2),
+            "Fat_g": round(total_fat, 2),
+        }
+
     return analysis
 
 # 7. Personalized AI Nutrition Coach Endpoint

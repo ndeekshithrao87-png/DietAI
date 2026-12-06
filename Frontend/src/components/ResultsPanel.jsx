@@ -45,10 +45,10 @@ export default function ResultsPanel({
   let pillLabel = source || 'Gemini AI Prediction'
   if (sourceLower.includes('ifct')) {
     pillClass = 'ifct'
-    pillLabel = 'IFCT Database (Exact)'
+    pillLabel = sourceLower.includes('vision') ? 'Vision + IFCT RAG' : 'IFCT RAG (Exact)'
   } else if (sourceLower.includes('catboost') || sourceLower.includes('random forest')) {
     pillClass = 'ml'
-    pillLabel = sourceLower.includes('catboost') ? 'CatBoost ML' : 'ML Estimator'
+    pillLabel = sourceLower.includes('vision') ? 'Vision + CatBoost ML' : 'CatBoost ML (RAG)'
   } else if (sourceLower.includes('vision')) {
     pillClass = 'gemini'
     pillLabel = 'Gemini Vision AI'

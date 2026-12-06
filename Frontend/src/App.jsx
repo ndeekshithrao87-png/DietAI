@@ -508,8 +508,9 @@ function App() {
         food_item: data.food_name || 'Detected Dish',
         category: data.category || 'Miscellaneous Foods',
         portion_g: data.portion_g || 150,
-        source: 'Google Gemini Vision AI',
+        source: data.source || 'Google Gemini Vision AI',
         description: data.description || data.notice,
+        warning: data.warning,
         predictions: data.predictions,
       })
       setIsSample(false)
