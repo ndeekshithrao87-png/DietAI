@@ -1,5 +1,6 @@
 import logging
 import os
+import re
 import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -208,6 +209,30 @@ async def analyze_image(file: UploadFile = File(...)):
 
     return analysis
 
+def _fallback_parse_meal_items(text: str) -> List[dict]:
+    """Deterministic local parser when Gemini is unavailable (e.g. 503 spike)."""
+    parts = [p.strip() for p in re.split(r",|\band\b|\bwith\b|\+|&", text, flags=re.IGNORECASE) if p.strip()]
+    parsed = []
+    for part in parts:
+        portion_g = 150.0
+        clean = part
+        gram_match = re.match(r"^(\d+(?:\.\d+)?)\s*(?:g|grams?)\s+(?:of\s+)?(.+)$", clean, flags=re.IGNORECASE)
+        if gram_match:
+            portion_g = max(1.0, min(5000.0, float(gram_match.group(1))))
+            clean = gram_match.group(2).strip()
+        else:
+            count_match = re.match(r"^(\d+(?:\.\d+)?)\s+(?:bowls?|cups?|plates?|pieces?|pcs?|slices?)?\s*(?:of\s+)?(.+)$", clean, flags=re.IGNORECASE)
+            if count_match:
+                qty = float(count_match.group(1))
+                clean = count_match.group(2).strip()
+                lower_item = clean.lower()
+                unit_g = 40.0 if any(k in lower_item for k in ("chapati", "roti", "phulka", "idli", "slice", "egg")) else 150.0
+                portion_g = max(1.0, min(5000.0, qty * unit_g))
+        if clean:
+            parsed.append({"food_name": clean, "portion_g": portion_g, "category": "Miscellaneous Foods"})
+    return parsed
+
+
 # 6. Natural Language Meal Description + RAG/CatBoost Grounded Endpoint
 @app.post("/analyze-meal-text")
 def analyze_meal_text(request: MealTextRequest):
@@ -217,6 +242,15 @@ def analyze_meal_text(request: MealTextRequest):
     clean_text = request.text.strip()
     logger.info(f"Analyzing natural language meal text: '{clean_text}'")
     analysis = gemini_service.analyze_meal_description(clean_text)
+
+    # Local RAG/CatBoost fallback if Gemini fails (e.g. 503) and returns no items
+    if not analysis.get("items"):
+        fallback_items = _fallback_parse_meal_items(clean_text)
+        if fallback_items:
+            analysis["items"] = fallback_items
+            analysis["success"] = True
+            analysis["summary"] = "Parsed locally & grounded via IFCT RAG / CatBoost (Gemini temporarily busy)."
+            analysis.pop("error", None)
 
     # Ground each parsed meal item through IFCT RAG + CatBoost MultiRMSE
     if nutrition_engine and isinstance(analysis.get("items"), list) and analysis["items"]:

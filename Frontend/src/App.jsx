@@ -540,6 +540,9 @@ function App() {
       })
       const data = await response.json()
       if (!response.ok) throw new Error(data.detail || 'Meal text analysis failed.')
+      if (data.success === false && (!Array.isArray(data.items) || data.items.length === 0)) {
+        throw new Error(data.error || data.summary || 'Meal text analysis failed.')
+      }
 
       if (Array.isArray(data.items) && data.items.length > 0) {
         const newItems = data.items.map((item, idx) => ({
